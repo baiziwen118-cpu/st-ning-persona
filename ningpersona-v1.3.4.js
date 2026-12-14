@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.3';
+  const VERSION = '1.3.4';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -2076,21 +2076,23 @@ ${placementDirective}`;
         display: flex;
         align-items: center;
         flex-wrap: wrap;
-        gap: 8px;
+        gap: 6px;
+        flex: 1;
         min-width: 0;
       }
       .nnps-status-chip {
         display: inline-flex;
         align-items: center;
+        flex-wrap: wrap;
         gap: 4px;
-        padding: 2px 8px;
-        border-radius: 999px;
+        padding: 3px 9px;
+        border-radius: 10px;
         background: var(--nnps-surface-2);
         border: 1px solid var(--nnps-border);
-        max-width: 44vw;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
+        max-width: 100%;
+        line-height: 1.35;
+        white-space: normal;
+        word-break: break-word;
       }
       .nnps-status-chip b { color: var(--nnps-accent); font-weight: 600; }
 
