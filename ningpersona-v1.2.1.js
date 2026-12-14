@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -886,14 +886,78 @@ Protagonist_Position:
     };
   }
 
-  function getNingWbFavorites() {
+  function readNingWbMeta() {
+    const empty = { hasNingWb: false, favorites: new Set(), folders: [] };
     try {
-      const raw = WIN.localStorage.getItem(NINGWB_STORE_KEY);
-      if (!raw) return [];
+      let raw = WIN.localStorage.getItem(NINGWB_STORE_KEY);
+      if (!raw) {
+        // 兼容可能的不同版本 key
+        for (let i = 0; i < WIN.localStorage.length; i++) {
+          const k = WIN.localStorage.key(i);
+          if (k && /nnwb_manager_store/i.test(k)) { raw = WIN.localStorage.getItem(k); break; }
+        }
+      }
+      if (!raw) return empty;
       const parsed = JSON.parse(raw);
-      return Array.isArray(parsed.favorites) ? parsed.favorites : [];
+      if (!parsed || typeof parsed !== 'object') return empty;
+
+      const favSet = new Set(Array.isArray(parsed.favorites) ? parsed.favorites : []);
+      const folders = [];
+      const folderById = new Map();
+
+      const addFolder = (id, name, booksIter) => {
+        const fid = String(id || name || ('f_' + folders.length));
+        const fname = String(name || id || '未命名文件夹');
+        let f = folderById.get(fid);
+        if (!f) {
+          f = { id: fid, name: fname, books: new Set() };
+          folderById.set(fid, f);
+          folders.push(f);
+        }
+        if (booksIter) {
+          for (const b of booksIter) if (typeof b === 'string' && b) f.books.add(b);
+        }
+        return f;
+      };
+
+      const rawFolders = parsed.folders || parsed.groups || parsed.categories;
+      if (Array.isArray(rawFolders)) {
+        for (const item of rawFolders) {
+          if (typeof item === 'string') {
+            addFolder(item, item, []);
+          } else if (item && typeof item === 'object') {
+            const books = item.books || item.worldbooks || item.items || item.list || [];
+            addFolder(item.id || item.name, item.name || item.title || item.id, Array.isArray(books) ? books : []);
+          }
+        }
+      } else if (rawFolders && typeof rawFolders === 'object') {
+        for (const [k, v] of Object.entries(rawFolders)) {
+          if (Array.isArray(v)) addFolder(k, k, v);
+          else if (v && typeof v === 'object') {
+            const books = v.books || v.worldbooks || v.items || v.list || [];
+            addFolder(v.id || k, v.name || v.title || k, Array.isArray(books) ? books : []);
+          }
+        }
+      }
+
+      // 兼容 book -> folderId / folderName 映射表
+      const mapCandidates = [parsed.bookFolders, parsed.bookFolderMap, parsed.folderMap, parsed.worldbookFolders, parsed.assignments];
+      for (const mp of mapCandidates) {
+        if (mp && typeof mp === 'object' && !Array.isArray(mp)) {
+          for (const [bookName, fRef] of Object.entries(mp)) {
+            if (!bookName || !fRef) continue;
+            const refs = Array.isArray(fRef) ? fRef : [fRef];
+            for (const r of refs) {
+              const target = folderById.get(String(r)) || folders.find(x => x.name === String(r)) || addFolder(String(r), String(r), []);
+              target.books.add(bookName);
+            }
+          }
+        }
+      }
+
+      return { hasNingWb: true, favorites: favSet, folders };
     } catch (_) {
-      return [];
+      return empty;
     }
   }
 
@@ -916,15 +980,20 @@ Protagonist_Position:
     } catch (_) {}
 
     const personaBooks = new Set(getUserPersonas().map(p => p.lorebook).filter(Boolean));
-    const favBooks = new Set(getNingWbFavorites());
+    const wbMeta = readNingWbMeta();
+    const favBooks = wbMeta.favorites;
+    uiState.wbFolders = wbMeta.folders;
+    uiState.hasNingWb = wbMeta.hasNingWb;
 
     return all.map(name => {
       let priority = 3;
       const badges = [];
+      const isFav = favBooks.has(name);
       if (charBooks.has(name)) { priority = Math.min(priority, 0); badges.push('当前角色'); }
       if (personaBooks.has(name)) { priority = Math.min(priority, 1); badges.push('人设绑定'); }
-      if (favBooks.has(name)) { priority = Math.min(priority, 2); badges.push('★收藏'); }
-      return { name, priority, badges };
+      if (isFav) { priority = Math.min(priority, 2); badges.push('★收藏'); }
+      const folderIds = wbMeta.folders.filter(f => f.books.has(name)).map(f => f.id);
+      return { name, priority, badges, isFav, folderIds };
     }).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'zh-CN'));
   }
 
@@ -1183,12 +1252,18 @@ Protagonist_Position:
     // 世界书选择器
     wbOpen: false,
     wbList: [],
+    wbFolders: [],
+    hasNingWb: false,
+    wbActiveFolder: 'all', // all | fav | uncategorized | <folderId>
     wbLoaded: false,
     wbSearch: '',
+    wbEntrySearch: '',
     wbActiveBook: '',
     wbEntriesCache: {},
-    wbPreviewUid: '', // 当前展开预览正文的世界书条目 uid
+    wbPreviewUid: '',
     selectedWbEntries: [],
+    personaSearch: '',
+    historySearch: '',
     // 角色卡元数据 + 多开场白
     cardMetaOpen: false,
     greetingSceneHint: '',
@@ -1598,23 +1673,40 @@ CONTENT:
 
       .nnps-body {
         flex: 1;
+        min-width: 0;
+        overflow-x: hidden;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
-        padding: 12px 14px 26px;
+        padding: 10px 12px 28px;
         display: flex;
         flex-direction: column;
         gap: 12px;
       }
 
       .nnps-card {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
+        overflow: hidden;
         background: var(--nnps-surface);
         border: 1px solid var(--nnps-border);
         border-radius: 14px;
-        padding: 12px 13px;
+        padding: 11px 12px;
         display: flex;
         flex-direction: column;
         gap: 10px;
       }
+      .nnps-grid-2 > * { min-width: 0; max-width: 100%; }
+      .nnps-folder-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        padding-bottom: 4px;
+        max-width: 100%;
+      }
+      .nnps-folder-bar .nnps-pill { flex-shrink: 0; padding: 4px 10px; font-size: 11.5px; }
       .nnps-card-title {
         font-size: 13px;
         font-weight: 700;
@@ -1707,7 +1799,11 @@ CONTENT:
       .nnps-badge.accent { background: var(--nnps-accent-bg); color: var(--nnps-accent); }
 
       .nnps-wb-list {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         max-height: 230px;
+        overflow-x: hidden;
         overflow-y: auto;
         border: 1px solid var(--nnps-border);
         border-radius: 10px;
@@ -1718,6 +1814,9 @@ CONTENT:
         background: var(--nnps-input-bg);
       }
       .nnps-wb-item {
+        width: 100%;
+        max-width: 100%;
+        min-width: 0;
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -1726,6 +1825,19 @@ CONTENT:
         border-radius: 8px;
         cursor: pointer;
         font-size: 12.5px;
+      }
+      .nnps-wb-item-title {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .nnps-wb-item-right {
+        flex-shrink: 0;
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
       }
       .nnps-wb-item:hover { background: var(--nnps-surface-2); }
       .nnps-wb-item.active { background: var(--nnps-accent-bg); color: var(--nnps-accent); }
@@ -2320,57 +2432,88 @@ CONTENT:
     `;
   }
 
+  function filterWorldbooksByState(list, searchStr, folderId) {
+    const kw = String(searchStr || '').trim().toLowerCase();
+    return (list || []).filter(b => {
+      if (kw && !b.name.toLowerCase().includes(kw)) return false;
+      if (folderId === 'fav') return !!b.isFav;
+      if (folderId === 'uncategorized') return !b.folderIds || b.folderIds.length === 0;
+      if (folderId && folderId !== 'all') return Array.isArray(b.folderIds) && b.folderIds.includes(folderId);
+      return true;
+    });
+  }
+
+  function renderWbBookItemsHtml(filteredBooks) {
+    if (!filteredBooks.length) {
+      return '<div class="nnps-muted" style="padding:8px;">没有匹配的世界书（可点刷新或切换文件夹）</div>';
+    }
+    return filteredBooks.map(b => `
+      <div class="nnps-wb-item ${uiState.wbActiveBook === b.name ? 'active' : ''}" data-pickbook="${escHtml(b.name)}">
+        <span class="nnps-wb-item-title">${escHtml(b.name)}</span>
+        <span class="nnps-wb-item-right">${b.badges.slice(0, 1).map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join('')}</span>
+      </div>
+    `).join('');
+  }
+
+  function renderWbEntryItemsHtml() {
+    if (!uiState.wbActiveBook) return '<div class="nnps-muted" style="padding:8px;">请先选一本世界书</div>';
+    const allEntries = uiState.wbEntriesCache[uiState.wbActiveBook] || [];
+    const kw = String(uiState.wbEntrySearch || '').trim().toLowerCase();
+    const activeEntries = kw
+      ? allEntries.filter(en => (en.name || '').toLowerCase().includes(kw) || (en.content || '').toLowerCase().includes(kw))
+      : allEntries;
+    if (!activeEntries.length) return '<div class="nnps-muted" style="padding:8px;">没有匹配的条目</div>';
+    return activeEntries.map(en => {
+      const checked = uiState.selectedWbEntries.some(x => x.book === uiState.wbActiveBook && String(x.uid) === String(en.uid));
+      const tok = estimateTokens(en.content || '');
+      const previewing = uiState.wbPreviewUid === `${uiState.wbActiveBook}::${en.uid}`;
+      return `
+        <div style="min-width:0;max-width:100%;">
+          <div class="nnps-wb-item ${checked ? 'active' : ''}">
+            <label style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:pointer;overflow:hidden;">
+              <input type="checkbox" style="flex-shrink:0;" data-wbentry="${escHtml(en.uid)}" ${checked ? 'checked' : ''} />
+              <span class="nnps-wb-item-title">${escHtml(en.name || `条目#${en.uid}`)}</span>
+            </label>
+            <div class="nnps-wb-item-right">
+              <button class="nnps-btn sm" style="padding:2px 6px;font-size:11px;" data-wbprev="${escHtml(en.uid)}" title="预览正文">👁️</button>
+              <span class="nnps-badge">${tok}t</span>
+            </div>
+          </div>
+          ${previewing ? `<pre class="nnps-pre" style="max-height:130px;margin:4px 0 6px;font-size:11.5px;">${escHtml(en.content || '（空条目）')}</pre>` : ''}
+        </div>
+      `;
+    }).join('');
+  }
+
   function renderWbPicker() {
-    const filteredBooks = uiState.wbList.filter(b =>
-      !uiState.wbSearch || b.name.toLowerCase().includes(uiState.wbSearch.toLowerCase())
-    );
-    const activeEntries = uiState.wbActiveBook ? (uiState.wbEntriesCache[uiState.wbActiveBook] || []) : [];
+    const filteredBooks = filterWorldbooksByState(uiState.wbList, uiState.wbSearch, uiState.wbActiveFolder);
+    const hasFolders = uiState.hasNingWb && (uiState.wbFolders.length > 0 || uiState.wbList.some(b => b.isFav));
 
     return `
-      <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
-        <div class="nnps-row">
-          <input class="nnps-input" id="nnps-wb-search" style="flex:1;" placeholder="搜索世界书名称..." value="${escHtml(uiState.wbSearch)}" />
+      <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%;">
+        ${hasFolders ? `
+          <div class="nnps-folder-bar">
+            <button class="nnps-pill ${uiState.wbActiveFolder === 'all' ? 'active' : ''}" data-wbfolder="all">📂 全部 (${uiState.wbList.length})</button>
+            <button class="nnps-pill ${uiState.wbActiveFolder === 'fav' ? 'active' : ''}" data-wbfolder="fav">★ 收藏</button>
+            ${uiState.wbFolders.map(f => `
+              <button class="nnps-pill ${uiState.wbActiveFolder === f.id ? 'active' : ''}" data-wbfolder="${escHtml(f.id)}">📁 ${escHtml(f.name)} (${f.books.size})</button>
+            `).join('')}
+            <button class="nnps-pill ${uiState.wbActiveFolder === 'uncategorized' ? 'active' : ''}" data-wbfolder="uncategorized">未分类</button>
+          </div>
+        ` : ''}
+        <div class="nnps-row" style="flex-wrap:nowrap;">
+          <input class="nnps-input" id="nnps-wb-search" style="flex:1;min-width:0;" placeholder="🔍 搜索世界书名称..." value="${escHtml(uiState.wbSearch)}" />
           <button class="nnps-btn sm" id="nnps-wb-refresh">🔄 刷新</button>
         </div>
         <div class="nnps-grid-2">
           <div>
-            <div class="nnps-label">世界书列表（优先当前角色/人设/收藏）</div>
-            <div class="nnps-wb-list">
-              ${!filteredBooks.length ? '<div class="nnps-muted" style="padding:8px;">点右侧「刷新」加载世界书（需启用酒馆助手）</div>'
-                : filteredBooks.map(b => `
-                  <div class="nnps-wb-item ${uiState.wbActiveBook === b.name ? 'active' : ''}" data-pickbook="${escHtml(b.name)}">
-                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(b.name)}</span>
-                    <span>${b.badges.map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join(' ')}</span>
-                  </div>
-                `).join('')}
-            </div>
+            <div class="nnps-label">世界书列表（${hasFolders ? '已联动世界书管理文件夹' : '优先当前角色/人设'}）</div>
+            <div class="nnps-wb-list" id="nnps-wb-book-list">${renderWbBookItemsHtml(filteredBooks)}</div>
           </div>
           <div>
-            <div class="nnps-label">${uiState.wbActiveBook ? `条目：${escHtml(uiState.wbActiveBook)}（点 👁️ 预览）` : '点击左侧世界书查看条目'}</div>
-            <div class="nnps-wb-list">
-              ${!uiState.wbActiveBook ? '<div class="nnps-muted" style="padding:8px;">请先选一本世界书</div>'
-                : !activeEntries.length ? '<div class="nnps-muted" style="padding:8px;">该世界书暂无条目</div>'
-                : activeEntries.map(en => {
-                  const checked = uiState.selectedWbEntries.some(x => x.book === uiState.wbActiveBook && String(x.uid) === String(en.uid));
-                  const tok = estimateTokens(en.content || '');
-                  const previewing = uiState.wbPreviewUid === `${uiState.wbActiveBook}::${en.uid}`;
-                  return `
-                    <div>
-                      <div class="nnps-wb-item ${checked ? 'active' : ''}">
-                        <label style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;cursor:pointer;">
-                          <input type="checkbox" data-wbentry="${escHtml(en.uid)}" ${checked ? 'checked' : ''} />
-                          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(en.name || `条目#${en.uid}`)}</span>
-                        </label>
-                        <div class="nnps-row" style="flex-wrap:nowrap;gap:4px;">
-                          <button class="nnps-btn sm" style="padding:2px 6px;font-size:11px;" data-wbprev="${escHtml(en.uid)}" title="预览正文">👁️</button>
-                          <span class="nnps-badge">${tok}t</span>
-                        </div>
-                      </div>
-                      ${previewing ? `<pre class="nnps-pre" style="max-height:130px;margin:4px 0 6px;font-size:11.5px;">${escHtml(en.content || '（空条目）')}</pre>` : ''}
-                    </div>
-                  `;
-                }).join('')}
-            </div>
+            <div class="nnps-label" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${uiState.wbActiveBook ? `条目：${escHtml(uiState.wbActiveBook)}` : '点击世界书查看条目'}</div>
+            ${uiState.wbActiveBook ? `<input class="nnps-input" id="nnps-wb-entry-search" style="margin-bottom:6px;padding:6px 9px;font-size:12px;" placeholder="🔍 搜索条目标题或正文..." value="${escHtml(uiState.wbEntrySearch)}" />` : ''}
+            <div class="nnps-wb-list" id="nnps-wb-entry-list">${renderWbEntryItemsHtml()}</div>
           </div>
         </div>
       </div>
@@ -2419,10 +2562,16 @@ CONTENT:
       ${uiState.personaSubTab === 'list' ? `
         <div class="nnps-card">
           <div class="nnps-card-title">
-            <span>点击展开查看人设详情，可一键优化、查矛盾或定制专属 Char</span>
+            <span>点击展开查看人设详情</span>
             <button class="nnps-btn sm" id="nnps-refresh-personas">🔄 刷新</button>
           </div>
-          ${!personas.length ? '<div class="nnps-muted">未读取到 SillyTavern 中的 {{user}} 人设列表。</div>' : personas.map(p => {
+          <input class="nnps-input" id="nnps-persona-search" placeholder="🔍 搜索 {{user}} 人设名称或内容..." value="${escHtml(uiState.personaSearch)}" />
+          <div id="nnps-persona-list-wrap" style="display:flex;flex-direction:column;gap:8px;">
+          ${(() => {
+            const pkw = uiState.personaSearch.trim().toLowerCase();
+            const shown = pkw ? personas.filter(p => p.name.toLowerCase().includes(pkw) || (p.description || '').toLowerCase().includes(pkw)) : personas;
+            if (!shown.length) return '<div class="nnps-muted">未找到匹配的 {{user}} 人设。</div>';
+            return shown.map(p => {
             const expanded = uiState.expandedPersonaKey === p.key;
             const preview = (p.description || '').replace(/\s+/g, ' ').slice(0, 56);
             return `
@@ -2451,7 +2600,9 @@ CONTENT:
                 ` : ''}
               </div>
             `;
-          }).join('')}
+          }).join('');
+          })()}
+          </div>
         </div>
       ` : uiState.personaSubTab === 'diff' ? renderDiffSubTab(personas) : renderHistorySubTab()}
     `;
@@ -2489,11 +2640,15 @@ CONTENT:
     return `
       <div class="nnps-card">
         <div class="nnps-card-title">
-          <span>本地历史缓存（自动保留最近 ${MAX_HISTORY} 条 + 所有置顶项）</span>
+          <span>本地历史缓存（自动保留最近 ${MAX_HISTORY} 条 + 置顶项）</span>
           ${historyList.length ? `<button class="nnps-btn sm danger" id="nnps-clear-his">清理非置顶</button>` : ''}
         </div>
-        ${!historyList.length ? '<div class="nnps-muted">还没有生成记录，生成或写回备份后会自动缓存到这里～</div>'
-          : historyList.map(h => {
+        <input class="nnps-input" id="nnps-history-search" placeholder="🔍 搜索历史标题或正文..." value="${escHtml(uiState.historySearch)}" />
+        ${(() => {
+          const hkw = uiState.historySearch.trim().toLowerCase();
+          const shown = hkw ? historyList.filter(h => (h.title || '').toLowerCase().includes(hkw) || (h.content || '').toLowerCase().includes(hkw)) : historyList;
+          if (!shown.length) return '<div class="nnps-muted">暂无匹配的历史记录～</div>';
+          return shown.map(h => {
             const snippet = (h.content || '').replace(/\s+/g, ' ').slice(0, 70);
             return `
               <div class="nnps-persona-item">
@@ -2517,7 +2672,8 @@ CONTENT:
                 </div>
               </div>
             `;
-          }).join('')}
+          }).join('');
+        })()}
       </div>
     `;
   }
@@ -2778,6 +2934,8 @@ CONTENT:
     mask.className = 'nnps-subdialog-mask';
     const defaultBook = uiState.selectedWbEntries[0]?.book || uiState.wbList[0]?.name;
     const selectedBooks = new Set(defaultBook ? [defaultBook] : []);
+    let dlgSearch = '';
+    let dlgFolder = 'all';
     let writeMode = 'create';
     let targetUid = uiState.selectedWbEntries[0]?.uid ?? '';
     let firstBookEntries = [];
@@ -2803,15 +2961,24 @@ CONTENT:
             <button class="nnps-btn sm" id="nnps-dlg-close">✕</button>
           </div>
           <div>
-            <label class="nnps-label">勾选目标世界书（可多选，一键全部同步写入）</label>
-            <div class="nnps-wb-list" style="max-height:150px;">
-              ${uiState.wbList.map(b => `
+            <label class="nnps-label">勾选目标世界书（可多选，支持搜索与文件夹筛选）</label>
+            ${uiState.hasNingWb && (uiState.wbFolders.length > 0 || uiState.wbList.some(b => b.isFav)) ? `
+              <div class="nnps-folder-bar" style="margin-bottom:6px;">
+                <button class="nnps-pill ${dlgFolder === 'all' ? 'active' : ''}" data-dlgfolder="all">📂 全部</button>
+                <button class="nnps-pill ${dlgFolder === 'fav' ? 'active' : ''}" data-dlgfolder="fav">★ 收藏</button>
+                ${uiState.wbFolders.map(f => `<button class="nnps-pill ${dlgFolder === f.id ? 'active' : ''}" data-dlgfolder="${escHtml(f.id)}">📁 ${escHtml(f.name)}</button>`).join('')}
+                <button class="nnps-pill ${dlgFolder === 'uncategorized' ? 'active' : ''}" data-dlgfolder="uncategorized">未分类</button>
+              </div>
+            ` : ''}
+            <input class="nnps-input" id="nnps-dlg-wb-search" style="margin-bottom:6px;padding:6px 9px;font-size:12px;" placeholder="🔍 搜索目标世界书..." value="${escHtml(dlgSearch)}" />
+            <div class="nnps-wb-list" id="nnps-dlg-wb-list" style="max-height:150px;">
+              ${filterWorldbooksByState(uiState.wbList, dlgSearch, dlgFolder).map(b => `
                 <label class="nnps-wb-item ${selectedBooks.has(b.name) ? 'active' : ''}">
-                  <span style="display:flex;align-items:center;gap:6px;">
-                    <input type="checkbox" data-dlgbook="${escHtml(b.name)}" ${selectedBooks.has(b.name) ? 'checked' : ''} />
-                    <span>${escHtml(b.name)}</span>
+                  <span style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">
+                    <input type="checkbox" style="flex-shrink:0;" data-dlgbook="${escHtml(b.name)}" ${selectedBooks.has(b.name) ? 'checked' : ''} />
+                    <span class="nnps-wb-item-title">${escHtml(b.name)}</span>
                   </span>
-                  <span>${b.badges.map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join(' ')}</span>
+                  <span class="nnps-wb-item-right">${b.badges.slice(0, 1).map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join('')}</span>
                 </label>
               `).join('')}
             </div>
@@ -2851,6 +3018,17 @@ CONTENT:
       `;
       mask.querySelector('#nnps-dlg-close').onclick = () => mask.remove();
       mask.querySelector('#nnps-dlg-cancel').onclick = () => mask.remove();
+      mask.querySelectorAll('[data-dlgfolder]').forEach(btn => {
+        btn.onclick = () => { dlgFolder = btn.getAttribute('data-dlgfolder'); renderDlg(); };
+      });
+      const dlgSearchIn = mask.querySelector('#nnps-dlg-wb-search');
+      if (dlgSearchIn) dlgSearchIn.oninput = () => {
+        dlgSearch = dlgSearchIn.value;
+        const pos = dlgSearchIn.selectionStart;
+        renderDlg();
+        const nextIn = mask.querySelector('#nnps-dlg-wb-search');
+        if (nextIn) { nextIn.focus(); try { nextIn.setSelectionRange(pos, pos); } catch (_) {} }
+      };
       mask.querySelectorAll('[data-dlgbook]').forEach(chk => {
         chk.onchange = async () => {
           const bn = chk.getAttribute('data-dlgbook');
@@ -3367,7 +3545,27 @@ CONTENT:
     };
     const clearWb = modal.querySelector('#nnps-clear-wb');
     if (clearWb) clearWb.onclick = () => { uiState.selectedWbEntries = []; renderModal(); };
-    bindIn('#nnps-wb-search', v => { uiState.wbSearch = v; renderModal(); });
+    modal.querySelectorAll('[data-wbfolder]').forEach(btn => {
+      btn.onclick = () => { uiState.wbActiveFolder = btn.getAttribute('data-wbfolder'); renderModal(); };
+    });
+    const wbSearchEl = modal.querySelector('#nnps-wb-search');
+    if (wbSearchEl) wbSearchEl.oninput = () => {
+      uiState.wbSearch = wbSearchEl.value;
+      const listEl = modal.querySelector('#nnps-wb-book-list');
+      if (listEl) {
+        listEl.innerHTML = renderWbBookItemsHtml(filterWorldbooksByState(uiState.wbList, uiState.wbSearch, uiState.wbActiveFolder));
+        bindWbListDynamicEvents(modal);
+      }
+    };
+    const wbEntrySearchEl = modal.querySelector('#nnps-wb-entry-search');
+    if (wbEntrySearchEl) wbEntrySearchEl.oninput = () => {
+      uiState.wbEntrySearch = wbEntrySearchEl.value;
+      const listEl = modal.querySelector('#nnps-wb-entry-list');
+      if (listEl) {
+        listEl.innerHTML = renderWbEntryItemsHtml();
+        bindWbListDynamicEvents(modal);
+      }
+    };
     const wbRef = modal.querySelector('#nnps-wb-refresh');
     if (wbRef) wbRef.onclick = async () => {
       uiState.wbList = await listWorldbooksPrioritized();
@@ -3375,39 +3573,7 @@ CONTENT:
       uiState.wbLoaded = true;
       renderModal();
     };
-    modal.querySelectorAll('[data-pickbook]').forEach(el => {
-      el.onclick = async () => {
-        const bn = el.getAttribute('data-pickbook');
-        uiState.wbActiveBook = bn;
-        if (!uiState.wbEntriesCache[bn]) uiState.wbEntriesCache[bn] = await fetchWorldbookEntries(bn);
-        renderModal();
-      };
-    });
-    modal.querySelectorAll('[data-wbprev]').forEach(btn => {
-      btn.onclick = () => {
-        const key = `${uiState.wbActiveBook}::${btn.getAttribute('data-wbprev')}`;
-        uiState.wbPreviewUid = uiState.wbPreviewUid === key ? '' : key;
-        renderModal();
-      };
-    });
-    modal.querySelectorAll('[data-wbentry]').forEach(chk => {
-      chk.onchange = () => {
-        const uid = chk.getAttribute('data-wbentry');
-        const entries = uiState.wbEntriesCache[uiState.wbActiveBook] || [];
-        const en = entries.find(x => String(x.uid) === String(uid));
-        if (!en) return;
-        const idx = uiState.selectedWbEntries.findIndex(x => x.book === uiState.wbActiveBook && String(x.uid) === String(uid));
-        if (chk.checked && idx < 0) {
-          uiState.selectedWbEntries.push({
-            book: uiState.wbActiveBook, uid: en.uid, name: en.name || `条目#${en.uid}`,
-            content: en.content || '', tokens: estimateTokens(en.content || '')
-          });
-        } else if (!chk.checked && idx >= 0) {
-          uiState.selectedWbEntries.splice(idx, 1);
-        }
-        renderModal();
-      };
-    });
+    bindWbListDynamicEvents(modal);
 
     bindVal('#nnps-quick-api', val => {
       if (val === 'main') store.apiMode = 'main';
@@ -3455,6 +3621,43 @@ CONTENT:
       });
       showToast('已保存到历史缓存', 'success');
     };
+  }
+
+  function bindWbListDynamicEvents(modal) {
+    modal.querySelectorAll('[data-pickbook]').forEach(el => {
+      el.onclick = async () => {
+        const bn = el.getAttribute('data-pickbook');
+        uiState.wbActiveBook = bn;
+        uiState.wbEntrySearch = '';
+        if (!uiState.wbEntriesCache[bn]) uiState.wbEntriesCache[bn] = await fetchWorldbookEntries(bn);
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-wbprev]').forEach(btn => {
+      btn.onclick = () => {
+        const key = `${uiState.wbActiveBook}::${btn.getAttribute('data-wbprev')}`;
+        uiState.wbPreviewUid = uiState.wbPreviewUid === key ? '' : key;
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-wbentry]').forEach(chk => {
+      chk.onchange = () => {
+        const uid = chk.getAttribute('data-wbentry');
+        const entries = uiState.wbEntriesCache[uiState.wbActiveBook] || [];
+        const en = entries.find(x => String(x.uid) === String(uid));
+        if (!en) return;
+        const idx = uiState.selectedWbEntries.findIndex(x => x.book === uiState.wbActiveBook && String(x.uid) === String(uid));
+        if (chk.checked && idx < 0) {
+          uiState.selectedWbEntries.push({
+            book: uiState.wbActiveBook, uid: en.uid, name: en.name || `条目#${en.uid}`,
+            content: en.content || '', tokens: estimateTokens(en.content || '')
+          });
+        } else if (!chk.checked && idx >= 0) {
+          uiState.selectedWbEntries.splice(idx, 1);
+        }
+        renderModal();
+      };
+    });
   }
 
   function makeHistoryTitle() {
@@ -3532,6 +3735,22 @@ CONTENT:
     });
     const refBtn = modal.querySelector('#nnps-refresh-personas');
     if (refBtn) refBtn.onclick = () => renderModal();
+    const pSearch = modal.querySelector('#nnps-persona-search');
+    if (pSearch) pSearch.oninput = () => {
+      uiState.personaSearch = pSearch.value;
+      const pos = pSearch.selectionStart;
+      renderModal();
+      const next = overlayEl && overlayEl.querySelector('#nnps-persona-search');
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+    };
+    const hSearch = modal.querySelector('#nnps-history-search');
+    if (hSearch) hSearch.oninput = () => {
+      uiState.historySearch = hSearch.value;
+      const pos = hSearch.selectionStart;
+      renderModal();
+      const next = overlayEl && overlayEl.querySelector('#nnps-history-search');
+      if (next) { next.focus(); try { next.setSelectionRange(pos, pos); } catch (_) {} }
+    };
     modal.querySelectorAll('[data-expandp]').forEach(el => {
       el.onclick = () => { const k = el.getAttribute('data-expandp'); uiState.expandedPersonaKey = uiState.expandedPersonaKey === k ? '' : k; renderModal(); };
     });
