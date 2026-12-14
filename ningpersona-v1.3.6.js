@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.4';
+  const VERSION = '1.3.6';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -319,6 +319,7 @@ Protagonist_Position:
         defaultUserGender: '女',
         defaultCharGender: '',
         mustKeepFields: '生日, 小名',
+        hideGhostPersonas: true,
         greetingUserPov: '你',
         conquestDifficulty: '',
         xmlTags: { user: '', char: '', worldbook: '' },
@@ -960,12 +961,33 @@ Protagonist_Position:
     return { userName, charName, userAvatar };
   }
 
-  function getUserPersonas() {
+  let realAvatarSet = null;
+
+  async function refreshRealUserAvatars() {
+    try {
+      const ctx = getSTContext();
+      let headers = {};
+      if (ctx && typeof ctx.getRequestHeaders === 'function') headers = Object.assign({}, ctx.getRequestHeaders());
+      else if (typeof WIN.getRequestHeaders === 'function') headers = Object.assign({}, WIN.getRequestHeaders());
+      const resp = await WIN.fetch('/api/avatars/get', { method: 'POST', headers });
+      if (resp && resp.ok) {
+        const arr = await resp.json();
+        if (Array.isArray(arr)) {
+          realAvatarSet = new Set(arr.map(x => String(x)));
+          return realAvatarSet;
+        }
+      }
+    } catch (_) {}
+    return realAvatarSet;
+  }
+
+  function getUserPersonas(includeAll = false) {
     const ctx = getSTContext();
     const pu = (ctx && ctx.powerUserSettings) || WIN.power_user || {};
     const personas = pu.personas || {};
     const descs = pu.persona_descriptions || {};
     const currentAvatar = WIN.user_avatar || pu.default_persona || '';
+    const hideGhosts = !includeAll && store.prefs.hideGhostPersonas !== false;
     const list = [];
     for (const key of Object.keys(personas)) {
       const name = personas[key] || key;
@@ -973,37 +995,44 @@ Protagonist_Position:
       const desc = typeof d === 'string' ? d : (d.description || '');
       const title = (d && typeof d === 'object' && d.title) ? String(d.title).trim() : '';
       const lorebook = (d && typeof d === 'object' && d.lorebook) ? d.lorebook : '';
+      const tokens = estimateTokens(desc);
+      const isDefault = key === currentAvatar;
+      const missingOnDisk = realAvatarSet && realAvatarSet.size > 0 && !realAvatarSet.has(key);
+      const isGhost = !isDefault && (missingOnDisk || (tokens === 0 && !title));
+      if (hideGhosts && isGhost) continue;
       list.push({
         key,
         name,
         title,
         description: desc,
         lorebook,
-        isDefault: key === currentAvatar,
-        tokens: estimateTokens(desc)
+        isDefault,
+        isGhost,
+        tokens
       });
     }
     return list;
   }
 
-  async function makeDefaultAvatarPngBlob(labelText) {
+  async function fetchSTDefaultAvatarBlob() {
+    const candidates = ['/img/ai4.png', '/img/user-default.png', 'img/ai4.png'];
+    for (const url of candidates) {
+      try {
+        const r = await WIN.fetch(url);
+        if (r && r.ok) {
+          const b = await r.blob();
+          if (b && b.size > 0) return b;
+        }
+      } catch (_) {}
+    }
     const canvas = DOC.createElement('canvas');
     canvas.width = 160;
     canvas.height = 160;
     const c = canvas.getContext('2d');
-    const grad = c.createLinearGradient(0, 0, 160, 160);
-    grad.addColorStop(0, '#f4a4c0');
-    grad.addColorStop(1, '#c59bf0');
-    c.fillStyle = grad;
+    c.fillStyle = '#3a3d4a';
     c.fillRect(0, 0, 160, 160);
-    c.fillStyle = 'rgba(255,255,255,0.92)';
-    c.font = 'bold 64px sans-serif';
-    c.textAlign = 'center';
-    c.textBaseline = 'middle';
-    const ch = String(labelText || '女').trim().slice(0, 1) || '女';
-    c.fillText(ch, 80, 84);
     return await new Promise((resolve, reject) => {
-      canvas.toBlob(b => b ? resolve(b) : reject(new Error('生成默认头像失败')), 'image/png');
+      canvas.toBlob(b => b ? resolve(b) : reject(new Error('获取默认头像失败')), 'image/png');
     });
   }
 
@@ -1012,8 +1041,30 @@ Protagonist_Position:
     const pu = (ctx && ctx.powerUserSettings) || WIN.power_user;
     if (!pu) throw new Error('未检测到 SillyTavern 人设存储对象');
     const cleanName = String(name || '').trim();
+    const cleanTitle = String(title || '').trim();
+    const cleanDesc = String(description || '');
     if (!cleanName) throw new Error('请填写新人设名称');
 
+    // 优先使用新版酒馆助手官方 createPersona（可直接立即刷新酒馆人设列表 UI）
+    const th = getTH();
+    const existingSameName = Object.values(pu.personas || {}).some(v => v === cleanName);
+    if (th && typeof th.createPersona === 'function' && !avatarFile && !existingSameName) {
+      try {
+        const ok = await th.createPersona(cleanName, { description: cleanDesc, title: cleanTitle }, { render: 'immediate' });
+        if (ok) {
+          // 补写 title 备注以防旧版酒馆助手忽略 title 字段
+          const foundKey = Object.keys(pu.personas || {}).find(k => pu.personas[k] === cleanName);
+          if (foundKey && cleanTitle && pu.persona_descriptions && pu.persona_descriptions[foundKey]) {
+            pu.persona_descriptions[foundKey].title = cleanTitle;
+            if (typeof WIN.saveSettingsDebounced === 'function') WIN.saveSettingsDebounced();
+            else if (ctx && typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+          }
+          return { key: foundKey || cleanName, name: cleanName, title: cleanTitle, instant: true };
+        }
+      } catch (_) {}
+    }
+
+    // 兼容同名多人设或自定义头像：走酒馆本地 /api/avatars/upload + 写入 power_user
     let headers = {};
     if (ctx && typeof ctx.getRequestHeaders === 'function') {
       headers = Object.assign({}, ctx.getRequestHeaders({ omitContentType: true }));
@@ -1023,7 +1074,7 @@ Protagonist_Position:
     delete headers['Content-Type'];
     delete headers['content-type'];
 
-    const blob = avatarFile ? avatarFile : await makeDefaultAvatarPngBlob(cleanName);
+    const blob = avatarFile ? avatarFile : await fetchSTDefaultAvatarBlob();
     const filename = `nnps_user_${Date.now()}.png`;
     const fd = new FormData();
     fd.append('avatar', blob, filename);
@@ -1044,20 +1095,23 @@ Protagonist_Position:
     if (!pu.persona_descriptions) pu.persona_descriptions = {};
     pu.personas[avatarKey] = cleanName;
     pu.persona_descriptions[avatarKey] = {
-      description: String(description || ''),
+      description: cleanDesc,
       position: 0,
       depth: 2,
       role: 0,
       lorebook: '',
-      title: String(title || '').trim()
+      title: cleanTitle
     };
 
     if (typeof WIN.saveSettingsDebounced === 'function') WIN.saveSettingsDebounced();
     else if (ctx && typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+
+    let refreshed = false;
     if (typeof WIN.getUserAvatars === 'function') {
-      try { await WIN.getUserAvatars(false); } catch (_) {}
+      try { await WIN.getUserAvatars(false); refreshed = true; } catch (_) {}
     }
-    return { key: avatarKey, name: cleanName, title: String(title || '').trim() };
+    if (realAvatarSet) realAvatarSet.add(avatarKey);
+    return { key: avatarKey, name: cleanName, title: cleanTitle, instant: refreshed };
   }
 
   function writeBackUserPersona(personaKey, newDesc) {
@@ -2413,6 +2467,7 @@ ${placementDirective}`;
     overlayEl.style.pointerEvents = 'none';
     overlayEl.classList.add('open');
     renderModal();
+    refreshRealUserAvatars().then(() => { if (uiState.isOpen) renderModal(); });
     clearTimeout(modalGuardTimer);
     modalGuardTimer = setTimeout(() => {
       if (overlayEl && uiState.isOpen) overlayEl.style.pointerEvents = '';
@@ -3263,7 +3318,9 @@ ${placementDirective}`;
   // ==================== Tab 2: 人设一览、红绿 Diff 与历史缓存 ====================
 
   function renderPersonasTab() {
-    const personas = getUserPersonas();
+    const allPersonas = getUserPersonas(true);
+    const ghostCount = allPersonas.filter(p => p.isGhost).length;
+    const personas = store.prefs.hideGhostPersonas !== false ? allPersonas.filter(p => !p.isGhost) : allPersonas;
     return `
       <div class="nnps-row">
         <button class="nnps-pill ${uiState.personaSubTab === 'list' ? 'active' : ''}" data-psub="list">👤 {{user}} 人设 (${personas.length})</button>
@@ -3274,7 +3331,13 @@ ${placementDirective}`;
         <div class="nnps-card">
           <div class="nnps-card-title">
             <span>点击展开查看人设详情</span>
-            <button class="nnps-btn sm" id="nnps-refresh-personas">🔄 刷新</button>
+            <div class="nnps-row">
+              <label class="nnps-row" style="font-size:11.5px;cursor:pointer;font-weight:400;">
+                <input type="checkbox" id="nnps-chk-show-ghosts" ${store.prefs.hideGhostPersonas === false ? 'checked' : ''} />
+                <span>显示幽灵/0tok残影${ghostCount ? ` (${ghostCount})` : ''}</span>
+              </label>
+              <button class="nnps-btn sm" id="nnps-refresh-personas">🔄 刷新</button>
+            </div>
           </div>
           <input class="nnps-input" id="nnps-persona-search" placeholder="🔍 搜索 {{user}} 人设名称、ST 备注或内容..." value="${escHtml(uiState.personaSearch)}" />
           <div id="nnps-persona-list-wrap" style="display:flex;flex-direction:column;gap:8px;">
@@ -3293,6 +3356,7 @@ ${placementDirective}`;
                       <span>${escHtml(p.name)}</span>
                       ${p.title ? `<span class="nnps-badge" style="background:rgba(130,170,255,0.18);color:var(--nnps-text);">📝 ${escHtml(p.title)}</span>` : ''}
                       ${p.isDefault ? '<span class="nnps-badge accent">当前使用</span>' : ''}
+                      ${p.isGhost ? '<span class="nnps-badge" style="background:rgba(255,107,129,0.18);color:var(--nnps-danger);">👻 残影</span>' : ''}
                       <span class="nnps-badge">约 ${p.tokens} tok</span>
                     </div>
                     ${!expanded ? `<div class="nnps-muted" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(preview || '（空白人设）')}</div>` : ''}
@@ -3653,7 +3717,7 @@ ${placementDirective}`;
               </select>
             </div>
           ` : `
-            <div class="nnps-muted">将直接调用酒馆头像接口创建一个全新的 {{user}} 人设（不选头像会自动生成淡粉默认小头像）。</div>
+            <div class="nnps-muted">可直接从手机相册导入头像；不选图片则自动使用 SillyTavern 自带的默认头像（不再生成粉色头像）。</div>
             <div class="nnps-grid-2">
               <div>
                 <label class="nnps-label">新人设名称（必填）</label>
@@ -3665,8 +3729,11 @@ ${placementDirective}`;
               </div>
             </div>
             <div>
-              <label class="nnps-label">选择头像图片（选填，留空自动生成）</label>
-              <input type="file" id="nnps-wu-newavatar" accept="image/*" class="nnps-input" />
+              <label class="nnps-label">🖼️ 从相册导入头像（选填，留空用酒馆默认头像）</label>
+              <div class="nnps-row" style="align-items:center;">
+                <input type="file" id="nnps-wu-newavatar" accept="image/*" class="nnps-input" style="flex:1;min-width:0;" />
+                <img id="nnps-wu-avatar-prev" style="display:none;width:40px;height:40px;border-radius:8px;object-fit:cover;border:1px solid var(--nnps-border);flex-shrink:0;" />
+              </div>
             </div>
           `}
           <div class="nnps-row" style="justify-content:flex-end;">
@@ -3684,6 +3751,13 @@ ${placementDirective}`;
       if (nIn) nIn.oninput = () => { newName = nIn.value; };
       const tIn = mask.querySelector('#nnps-wu-newtitle');
       if (tIn) tIn.oninput = () => { newTitle = tIn.value; };
+      const avIn = mask.querySelector('#nnps-wu-newavatar');
+      const avPrev = mask.querySelector('#nnps-wu-avatar-prev');
+      if (avIn && avPrev) avIn.onchange = () => {
+        const f = avIn.files && avIn.files[0];
+        if (f) { avPrev.src = WIN.URL.createObjectURL(f); avPrev.style.display = 'block'; }
+        else { avPrev.style.display = 'none'; }
+      };
       mask.querySelector('#nnps-wu-ok').onclick = async () => {
         const okBtn = mask.querySelector('#nnps-wu-ok');
         try {
@@ -3692,7 +3766,7 @@ ${placementDirective}`;
             const fEl = mask.querySelector('#nnps-wu-newavatar');
             const avatarFile = fEl && fEl.files && fEl.files[0] ? fEl.files[0] : null;
             const created = await createNewUserPersona({ name: newName, title: newTitle, description: uiState.outputText, avatarFile });
-            showToast(`已新建 {{user}} 人设「${created.title ? created.name + ' [' + created.title + ']' : created.name}」！`, 'success');
+            showToast(`已新建「${created.title ? created.name + ' [' + created.title + ']' : created.name}」${created.instant ? '！' : '（刷新一下酒馆网页即可在人设列表看到）'}`, 'success');
           } else {
             const key = mask.querySelector('#nnps-wu-sel').value;
             const pName = writeBackUserPersona(key, uiState.outputText);
@@ -4903,8 +4977,10 @@ ${placementDirective}`;
     modal.querySelectorAll('[data-psub]').forEach(btn => {
       btn.onclick = () => { uiState.personaSubTab = btn.getAttribute('data-psub'); renderModal(); };
     });
+    const ghostChk = modal.querySelector('#nnps-chk-show-ghosts');
+    if (ghostChk) ghostChk.onchange = () => { store.prefs.hideGhostPersonas = !ghostChk.checked; saveStore(); renderModal(); };
     const refBtn = modal.querySelector('#nnps-refresh-personas');
-    if (refBtn) refBtn.onclick = () => renderModal();
+    if (refBtn) refBtn.onclick = async () => { await refreshRealUserAvatars(); renderModal(); showToast('已刷新人设列表'); };
     const pSearch = modal.querySelector('#nnps-persona-search');
     if (pSearch) pSearch.oninput = () => {
       uiState.personaSearch = pSearch.value;
