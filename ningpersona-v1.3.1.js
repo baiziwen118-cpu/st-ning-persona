@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.0';
+  const VERSION = '1.3.1';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -246,6 +246,7 @@ Protagonist_Position:
     { id: 'growth', label: '成长经历', tag: 'growth_history', defaultOn: false },
     { id: 'npcs', label: '家庭/朋友/职场NPC', tag: 'social_circle', defaultOn: false },
     { id: 'romance', label: '爱情观/亲密设定', tag: 'romance_profile', defaultOn: false },
+    { id: 'affection', label: '攻略难度 & 分阶段好感', tag: 'affection_stages', defaultOn: false },
     { id: 'city', label: '城市/场景地图', tag: 'world_map', defaultOn: false },
     { id: 'redlines', label: '语言/行为红线', tag: 'behavior_rules', defaultOn: false },
     { id: 'schedule', label: '日常独立日程', tag: 'daily_schedule', defaultOn: false },
@@ -288,6 +289,8 @@ Protagonist_Position:
         userBoundary: 'no_bond', // no_bond | with_bond | allow_create
         defaultUserGender: '女',
         defaultCharGender: '',
+        greetingUserPov: '你',
+        conquestDifficulty: '',
         xmlTags: { user: '', char: '', worldbook: '' },
         wbLightPref: 'auto', // auto | blue | green
         wbAlwaysKeys: true,
@@ -468,7 +471,11 @@ Protagonist_Position:
   }
 
   function sanitizeXmlTag(raw) {
-    return String(raw || '').trim().replace(/^[<\/\s]+|[>\s]+$/g, '').replace(/[<>\s]/g, '');
+    return String(raw || '').trim().replace(/^[<\/\s]+|[>\s]+$/g, '').replace(/[<>]/g, '');
+  }
+
+  function isDynamicXmlTagTemplate(tagStr) {
+    return /xx|XX|[（(].+[）)]/.test(String(tagStr || ''));
   }
 
   function normalizeWbPosition(rawPos, rawRole, isUserRelated) {
@@ -1481,6 +1488,17 @@ Protagonist_Position:
     cardMetaOpen: false,
     greetingSceneHint: '',
     genAltGreetings: false,
+    // 专属状态栏 & 正则制作
+    statusPanelOpen: false,
+    statusStyle: 'auto',
+    statusFieldsHint: '',
+    statusResult: {
+      scriptName: '',
+      promptRule: '',
+      findRegex: '',
+      replaceString: '',
+      samplePreviewHtml: ''
+    },
     cardMeta: {
       name: '',
       creator: '',
@@ -1540,7 +1558,9 @@ Protagonist_Position:
       : (uiState.targetType === 'worldbook' || uiState.targetType === 'world') ? 'worldbook' : '';
     const customXmlTag = customXmlKey ? sanitizeXmlTag(xmlTags[customXmlKey]) : '';
     const xmlTagRule = (customXmlTag && uiState.targetType !== 'audit')
-      ? `【自定义 XML 标签头铁律】每条设定正文的最外层**必须使用 \`<${customXmlTag}>\` 与 \`</${customXmlTag}>\` 完整包裹**，不要改用其他外层标签名。`
+      ? (isDynamicXmlTagTemplate(customXmlTag)
+          ? `【自定义 XML 动态标签模板铁律】请将「${customXmlTag}」作为外层 XML 标签的**命名模板**：必须把其中的 \`xx\` / \`XX\` 替换为当前条目对应的具体主题词（如外貌、性格、成长经历、关系、世界观等），把其中的 \`char\` 替换为具体角色名（单人卡可用角色本名或 {{char}}，多人卡一律用本名），**严禁把括号里的说明文字或未替换的 xx 原样写进标签中**，最后用生成好的具体标签完整包裹正文（例如 \`<{{user}}外貌设定>...</{{user}}外貌设定>\` 或 \`<角色名的性格设定>...</角色名的性格设定>\`）。`
+          : `【自定义 XML 标签头铁律】每条设定正文的最外层**必须使用 \`<${customXmlTag}>\` 与 \`</${customXmlTag}>\` 完整包裹**，不要改用其他外层标签名。`)
       : '';
 
     const pronounRule = userPronoun === '{{user}}'
@@ -1699,6 +1719,10 @@ ${placementDirective}`;
       parts.push(`【任务类型】以 {{user}} 人设为锚点，反向定制专属角色卡${batchCount > 1 ? `（一次生成 ${batchCount} 个不同方向方案）` : ''}`);
       parts.push(`【定制要求】量身设计能与 {{user}} 产生极佳互动张力或互补化学反应的专属角色，且**绝对不可违背 {{user}} 的任何禁忌红线**。`);
       parts.push(`【设定体量】${depthMap[store.prefs.charDepth] || depthMap.moderate}${store.prefs.targetTokens ? `，目标约 ${store.prefs.targetTokens} 字/Token` : ''}`);
+      const cqDiffCustom = store.prefs.conquestDifficulty || '';
+      if (cqDiffCustom || uiState.selectedCharModules.includes('affection') || (overrideModule && overrideModule.id === 'affection')) {
+        parts.push(`【攻略难度与分阶段好感表现】${cqDiffCustom ? `攻略难度设定为「${cqDiffCustom}」。` : ''}请包含清晰的攻略难度说明、核心软肋/加分点与踩雷减分点，并细化不同好感阶段（0-20 陌生防备 / 21-45 试探松动 / 46-70 动心偏爱 / 71-90 深爱占有 / 91-100 彻底沦陷）的心理态度、肢体边界、称呼变化与典型说话风格。`);
+      }
       if (flavorBlock) parts.push(flavorBlock);
       if (overrideModule) {
         parts.push(`【当前分步生成模块】请基于已生成的主卡设定，专门扩展编写「${overrideModule.label}」模块（建议标签：<${overrideModule.tag}>），确保与主卡高度一致且不重复主卡已有内容。`);
@@ -1737,14 +1761,21 @@ ${placementDirective}`;
 
     if (uiState.targetType === 'char') {
       const depthMap = { detailed: '完整详细版', moderate: '适中标准版', concise: '精简紧凑版' };
+      const cqDiff = store.prefs.conquestDifficulty || '';
       if (overrideModule) {
         parts.push(`【任务类型】分步扩展 {{char}} 世界书模块：${overrideModule.label}（建议标签 <${overrideModule.tag}>）`);
+        if (overrideModule.id === 'affection') {
+          parts.push(`【攻略难度与分阶段好感要求】${cqDiff ? `攻略难度设定为「${cqDiff}」。` : ''}请写出攻略难度评定、核心攻略切入点与踩雷扣分项，并分阶段（0-20 陌生防备 / 21-45 试探松动 / 46-70 动心偏爱 / 71-90 深爱占有 / 91-100 彻底沦陷）细化该角色的心理态度、肢体边界、称呼变化与典型台词风格。`);
+        }
         if (uiState.generatedPack[0]) parts.push(`【已确认的主卡设定（请保持一致，避免重复）】\n${uiState.generatedPack[0].content}`);
       } else {
         const actionDesc = uiState.actionMode === 'optimize' ? '优化/重塑现有角色卡设定'
           : uiState.actionMode === 'random' ? '随机盲盒生成原创角色卡' : '根据关键词/梗概补全生成角色卡';
         parts.push(`【任务类型】${actionDesc}${batchCount > 1 ? `（一次性输出 ${batchCount} 条独立设定/配套世界书条目）` : ''}`);
         parts.push(`【设定体量】${depthMap[store.prefs.charDepth] || depthMap.moderate}${store.prefs.targetTokens ? `，目标约 ${store.prefs.targetTokens} 字/Token` : ''}`);
+        if (cqDiff || uiState.selectedCharModules.includes('affection')) {
+          parts.push(`【攻略难度与分阶段好感表现】${cqDiff ? `攻略难度设定为「${cqDiff}」。` : ''}请在设定中纳入攻略难度、核心加分/雷区以及不同好感阶段（陌生/松动/动心/深爱/沦陷）的差异化态度、称呼与互动边界。`);
+        }
         if (uiState.actionMode === 'random') {
           const filters = [];
           if (uiState.randomGender.trim()) filters.push(`性别倾向：${uiState.randomGender.trim()}`);
@@ -2467,6 +2498,16 @@ ${placementDirective}`;
               <label class="nnps-label">目标字数 / Token（选填）</label>
               <input class="nnps-input" id="nnps-target-tokens" placeholder="留空按体量自动，例如 1500" value="${escHtml(store.prefs.targetTokens || '')}" />
             </div>
+            <div>
+              <label class="nnps-label">💘 攻略难度 & 分阶段好感（选填）</label>
+              <select class="nnps-select" id="nnps-conquest-sel">
+                <option value="" ${!store.prefs.conquestDifficulty ? 'selected' : ''}>不指定（按需勾选下方好感模块）</option>
+                <option value="简单（易心动/直球好哄）" ${store.prefs.conquestDifficulty === '简单（易心动/直球好哄）' ? 'selected' : ''}>💚 简单（易心动 / 直球好哄）</option>
+                <option value="中等（慢热拉扯/需要真心）" ${store.prefs.conquestDifficulty === '中等（慢热拉扯/需要真心）' ? 'selected' : ''}>💛 中等（慢热拉扯 / 需要真心）</option>
+                <option value="困难（高防备/嘴硬心软）" ${store.prefs.conquestDifficulty === '困难（高防备/嘴硬心软）' ? 'selected' : ''}>❤️ 困难（高防备 / 嘴硬心软）</option>
+                <option value="地狱（极难攻克/高冷偏执）" ${store.prefs.conquestDifficulty === '地狱（极难攻克/高冷偏执）' ? 'selected' : ''}>🖤 地狱（极难攻克 / 高冷偏执）</option>
+              </select>
+            </div>
           </div>
           <div>
             <label class="nnps-label">需要生成的模块（先出主卡，再一键分步扩展世界书模块）</label>
@@ -2671,6 +2712,15 @@ ${placementDirective}`;
                     <span>顺便出 2 个备选开场白</span>
                   </label>
                 </div>
+                <div>
+                  <label class="nnps-label">开场白对 {{user}} 的称呼/视角（与主卡人称分开，默认第二人称强代入）</label>
+                  <select class="nnps-select" id="nnps-greet-pov-sel" style="padding:5px 8px;font-size:12px;">
+                    <option value="你" ${(store.prefs.greetingUserPov || '你') === '你' ? 'selected' : ''}>你（第二人称 · 推荐默认，强代入）</option>
+                    <option value="{{user}}" ${store.prefs.greetingUserPov === '{{user}}' ? 'selected' : ''}>{{user}}（宏占位符）</option>
+                    <option value="我" ${store.prefs.greetingUserPov === '我' ? 'selected' : ''}>我（第一人称视角）</option>
+                    <option value="第三人称" ${store.prefs.greetingUserPov === '第三人称' ? 'selected' : ''}>第三人称（她/他/称呼）</option>
+                  </select>
+                </div>
                 <div class="nnps-row" style="flex-wrap:nowrap;">
                   <input class="nnps-input" id="nnps-greet-hint" placeholder="开场场景提示（选填，如：雨夜重逢/便利店偶遇）" value="${escHtml(uiState.greetingSceneHint)}" />
                   <button class="nnps-btn sm primary" id="nnps-gen-greet-btn" ${uiState.isGenerating ? 'disabled' : ''}>生成开场白</button>
@@ -2686,6 +2736,69 @@ ${placementDirective}`;
                   ${uiState.cardMeta.alternateGreetings.map((g, idx) => `
                     <textarea class="nnps-textarea" style="min-height:60px;margin-bottom:6px;font-size:12px;" data-altgreet="${idx}">${escHtml(g)}</textarea>
                   `).join('')}
+                </div>
+              ` : ''}
+            </div>
+          ` : ''}
+        </div>
+
+        <!-- 专属角色状态栏 & 对应酒馆正则制作 -->
+        <div>
+          <button class="nnps-btn sm" id="nnps-toggle-status">
+            📊 适配角色状态栏 & 对应正则制作${uiState.statusPanelOpen ? '▲' : '▼'}
+          </button>
+          ${uiState.statusPanelOpen ? `
+            <div style="margin-top:8px;padding:10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%;">
+              <div class="nnps-muted">自动根据当前角色/世界观生成一整套：① 世界书状态栏指令（教 AI 固定格式吐数据）+ ② 配套 SillyTavern 美化正则（支持直接导出 JSON 导入酒馆正则插件）。</div>
+              <div class="nnps-grid-2">
+                <div>
+                  <label class="nnps-label">状态栏视觉风格</label>
+                  <select class="nnps-select" id="nnps-status-style">
+                    <option value="auto" ${uiState.statusStyle === 'auto' ? 'selected' : ''}>✨ 自动贴合角色气质</option>
+                    <option value="glass" ${uiState.statusStyle === 'glass' ? 'selected' : ''}>🫧 现代极简毛玻璃</option>
+                    <option value="parchment" ${uiState.statusStyle === 'parchment' ? 'selected' : ''}>📜 复古羊皮纸 / 信笺</option>
+                    <option value="cyber" ${uiState.statusStyle === 'cyber' ? 'selected' : ''}>💻 赛博 / 档案终端</option>
+                    <option value="diary" ${uiState.statusStyle === 'diary' ? 'selected' : ''}>🎀 温柔手账 / 甜系卡片</option>
+                    <option value="gothic" ${uiState.statusStyle === 'gothic' ? 'selected' : ''}>🖤 暗黑哥特 / 病娇档案</option>
+                  </select>
+                </div>
+                <div>
+                  <label class="nnps-label">想要显示的字段（选填，留空自动定制）</label>
+                  <input class="nnps-input" id="nnps-status-fields" placeholder="如：时间地点、好感度、心情、内心OS、穿着" value="${escHtml(uiState.statusFieldsHint)}" />
+                </div>
+              </div>
+              <div class="nnps-row">
+                <button class="nnps-btn sm primary" id="nnps-gen-status-btn" ${uiState.isGenerating ? 'disabled' : ''}>✨ 一键生成状态栏 + 正则</button>
+                ${uiState.statusResult.findRegex ? `<button class="nnps-btn sm primary" id="nnps-export-regex-json">📥 导出酒馆正则 JSON</button>` : ''}
+                ${uiState.statusResult.promptRule ? `<button class="nnps-btn sm" id="nnps-write-status-wb">📚 写入状态栏指令到世界书</button>` : ''}
+              </div>
+              ${uiState.statusResult.promptRule || uiState.statusResult.findRegex ? `
+                ${uiState.statusResult.samplePreviewHtml ? `
+                  <div style="padding:8px;border-radius:10px;background:var(--nnps-surface);border:1px dashed var(--nnps-border);overflow-x:auto;">
+                    <div class="nnps-label" style="margin-bottom:6px;">👁️ 状态栏样式实时预览（示例数据）</div>
+                    <div>${uiState.statusResult.samplePreviewHtml}</div>
+                  </div>
+                ` : ''}
+                <div>
+                  <div class="nnps-row" style="justify-content:space-between;margin-bottom:4px;">
+                    <label class="nnps-label" style="margin:0;">① 状态栏输出指令（放进世界书 / 预设）</label>
+                    <button class="nnps-btn sm" id="nnps-copy-status-prompt" style="padding:2px 8px;font-size:11px;">📋 复制</button>
+                  </div>
+                  <textarea class="nnps-textarea code" style="min-height:86px;font-size:11.5px;" id="nnps-status-prompt-ta">${escHtml(uiState.statusResult.promptRule)}</textarea>
+                </div>
+                <div>
+                  <div class="nnps-row" style="justify-content:space-between;margin-bottom:4px;">
+                    <label class="nnps-label" style="margin:0;">② 查找正则 (findRegex)</label>
+                    <button class="nnps-btn sm" id="nnps-copy-status-regex" style="padding:2px 8px;font-size:11px;">📋 复制</button>
+                  </div>
+                  <input class="nnps-input" style="font-family:monospace;font-size:12px;" id="nnps-status-regex-in" value="${escHtml(uiState.statusResult.findRegex)}" />
+                </div>
+                <div>
+                  <div class="nnps-row" style="justify-content:space-between;margin-bottom:4px;">
+                    <label class="nnps-label" style="margin:0;">③ 替换为美化 HTML/CSS (replaceString)</label>
+                    <button class="nnps-btn sm" id="nnps-copy-status-html" style="padding:2px 8px;font-size:11px;">📋 复制</button>
+                  </div>
+                  <textarea class="nnps-textarea code" style="min-height:96px;font-size:11.5px;" id="nnps-status-html-ta">${escHtml(uiState.statusResult.replaceString)}</textarea>
                 </div>
               ` : ''}
             </div>
@@ -3158,7 +3271,7 @@ ${placementDirective}`;
         <div class="nnps-card-title">
           <span>🏷️ 自定义 XML 标签头（留空用默认，自动记住）</span>
         </div>
-        <div class="nnps-muted">填写标签名即可（不用自己加尖括号），生成正文时会自动要求最外层用 <code>&lt;标签名&gt;...&lt;/标签名&gt;</code> 包裹。</div>
+        <div class="nnps-muted">填写固定标签名（如 <code>user_profile</code>）或带 <code>xx</code> 的动态模板（如 <code>{{user}}xx设定</code>、<code>char的xx设定</code>），AI 会自动把 <code>xx</code> 替换成具体模块主题并去掉说明括号。</div>
         <div class="nnps-grid-2">
           <div>
             <label class="nnps-label">{{user}} 外层标签名</label>
@@ -3631,9 +3744,18 @@ ${placementDirective}`;
     const flavorTexts = uiState.selectedFlavors.map(id => FLAVOR_OPTIONS.find(f => f.id === id)?.label).filter(Boolean);
     if (uiState.customFlavor.trim()) flavorTexts.push(uiState.customFlavor.trim());
 
+    const gPov = store.prefs.greetingUserPov || '你';
+    const gPovRule = gPov === '你'
+      ? '【开场白人称锁定（与主卡分开）】正文叙述与对用户的称呼**必须统一使用第二人称「你」**（增强游玩代入感），严禁在开场白正文中直接输出 `{{user}}` 宏字样，也严禁替「你」决定动作、心理或台词（严禁抢话）。'
+      : gPov === '{{user}}'
+        ? '【开场白人称锁定】称呼用户统一使用 `{{user}}`，严禁替 {{user}} 决定动作、心理或台词（严禁抢话）。'
+        : gPov === '我'
+          ? '【开场白人称锁定】请采用第一人称「我」视角描写用户侧感受，但严禁替用户做出未发生的决定或抢话。'
+          : '【开场白人称锁定】请使用第三人称称呼用户，严禁替用户决定动作、心理或台词（严禁抢话）。';
+
     const sys = [
       '你是一位擅长高质感互动开场白的资深叙事作者。',
-      '【人称锁定】称呼用户统一使用 `{{user}}`，禁止替 {{user}} 决定动作、心理或台词（严禁抢话）。',
+      gPovRule,
       store.prefs.defaultUserGender ? `【{{user}} 默认性别】{{user}} 为「${store.prefs.defaultUserGender}」，代词与称呼请保持一致。` : '',
       (store.prefs.userBoundary || 'no_bond') === 'no_bond'
         ? '【无羁绊/严禁预设】角色此前不认识 {{user}}，开场白禁止预设 {{user}} 的性格、身份、外貌或过往。'
@@ -3672,6 +3794,134 @@ ${placementDirective}`;
       uiState.isGenerating = false;
       renderModal();
     }
+  }
+
+  async function runGenerateStatusBarAndRegex() {
+    if (uiState.isGenerating) return;
+    const baseSetting = uiState.outputText.trim() || uiState.optimizeSourceText.trim();
+    if (!baseSetting) return showToast('请先生成或载入一份角色/世界观设定再制作状态栏', 'error');
+
+    const styleMap = {
+      auto: '根据角色性格与世界观自动定制最契合的配色、圆角与排版氛围',
+      glass: '现代极简毛玻璃暗色半透明卡片，高级柔和光晕',
+      parchment: '复古羊皮纸/信笺风格，暖米色调与精致细线边框',
+      cyber: '赛博/档案终端风格，深色底配荧光细线与等宽数据标签',
+      diary: '温柔手账/甜系卡片风格，柔粉/奶油底色与可爱图标点缀',
+      gothic: '暗黑哥特/档案风格，深酒红或曜石黑配银灰衬线质感'
+    };
+    const styleDesc = styleMap[uiState.statusStyle] || styleMap.auto;
+    const charTitle = uiState.cardMeta.name || '专属角色';
+
+    const sys = `你是一位精通 SillyTavern 世界书状态栏指令与正则（Regex Extension）HTML/CSS 美化的前端专家。
+请根据给定角色设定，生成一整套**100% 匹配、开箱即用、完美适配手机竖屏窄屏**的状态栏方案，严格按以下 4 个标记分段输出（不要输出任何多余解释或 Markdown 代码块围栏）：
+
+===STATUS_PROMPT===
+（写给 SillyTavern 世界书/预设的简明指令：要求 AI 每次回复末尾必须按固定格式输出一个 <status_bar>...</status_bar> 数据块，列出所有字段名与格式示例，确保字段顺序与下方正则捕获组 100% 一一对应）
+===FIND_REGEX===
+（单行 SillyTavern 正则表达式，格式为 /.../gs，使用捕获组 ([^\n]+) 精准匹配 <status_bar> 里的每一个字段，不要有多余换行）
+===REPLACE_HTML===
+（单段纯 HTML + 内联 <style> 的响应式状态栏卡片，用 $1、$2、$3... 依次对应上面正则的捕获组；严禁使用 <script>；确保 max-width:100%; box-sizing:border-box; 在手机端绝不溢出；外层类名前缀使用独特短前缀防污染酒馆全局样式）
+===SAMPLE_RAW===
+（一段完全符合上述指令与正则的示例 <status_bar>...</status_bar> 原文，用于插件本地即时渲染预览）
+===STATUS_END===`;
+
+    const userP = [
+      `【角色名称】${charTitle}`,
+      `【视觉风格要求】${styleDesc}`,
+      uiState.statusFieldsHint.trim() ? `【用户指定字段】${uiState.statusFieldsHint.trim()}` : '【字段设计】请结合角色设定挑选 5～7 个最有戏感的字段（如时间地点、当前好感度/阶段、情绪状态、内心OS、动作/穿着细节等）',
+      `【角色/世界观设定】\n${baseSetting.slice(0, 3500)}`
+    ].join('\n\n');
+
+    uiState.isGenerating = true;
+    uiState.lastError = null;
+    uiState.retryStatus = '';
+    renderModal();
+
+    try {
+      const txt = (await callAI({
+        systemPrompt: sys,
+        userPrompt: userP,
+        onRetry: (attempt, maxR) => {
+          uiState.retryStatus = `状态栏生成网络波动，正在自动重试 (${attempt}/${maxR})...`;
+          renderModal();
+        }
+      })).trim();
+      uiState.retryStatus = '';
+      const stripFence = s => String(s || '').trim().replace(/^```[a-zA-Z]*\r?\n?/, '').replace(/\r?\n?```$/, '').trim();
+      const pick = (startTag, endTags) => {
+        const i = txt.indexOf(startTag);
+        if (i < 0) return '';
+        let rest = txt.slice(i + startTag.length);
+        let endIdx = rest.length;
+        for (const et of endTags) {
+          const j = rest.indexOf(et);
+          if (j >= 0 && j < endIdx) endIdx = j;
+        }
+        return stripFence(rest.slice(0, endIdx));
+      };
+      const promptRule = pick('===STATUS_PROMPT===', ['===FIND_REGEX===', '===REPLACE_HTML===', '===SAMPLE_RAW===', '===STATUS_END===']);
+      const findRegex = pick('===FIND_REGEX===', ['===REPLACE_HTML===', '===SAMPLE_RAW===', '===STATUS_END===']);
+      const replaceString = pick('===REPLACE_HTML===', ['===SAMPLE_RAW===', '===STATUS_END===']);
+      const sampleRaw = pick('===SAMPLE_RAW===', ['===STATUS_END===']);
+
+      let previewHtml = '';
+      if (findRegex && replaceString && sampleRaw) {
+        try {
+          const m = findRegex.match(/^\/([\s\S]+)\/([gimsuy]*)$/);
+          const re = m ? new RegExp(m[1], m[2] || 'gs') : new RegExp(findRegex, 'gs');
+          const safeReplace = replaceString.replace(/<script[\s\S]*?<\/script>/gi, '');
+          previewHtml = sampleRaw.replace(re, safeReplace);
+        } catch (_) {
+          previewHtml = '';
+        }
+      }
+
+      uiState.statusResult = {
+        scriptName: `${charTitle} · 专属状态栏`,
+        promptRule: promptRule || txt,
+        findRegex,
+        replaceString,
+        samplePreviewHtml: previewHtml
+      };
+      uiState.statusPanelOpen = true;
+      showToast('专属状态栏与配套正则已生成！', 'success');
+    } catch (err) {
+      uiState.retryStatus = '';
+      if (err && err.name === 'AbortError') showToast('已停止生成');
+      else {
+        uiState.lastError = diagnoseApiError(err);
+        showToast(uiState.lastError.summary, 'error');
+      }
+    } finally {
+      uiState.isGenerating = false;
+      uiState.retryStatus = '';
+      renderModal();
+    }
+  }
+
+  function exportStatusRegexJson() {
+    const sr = uiState.statusResult;
+    if (!sr || !sr.findRegex) return showToast('请先生成状态栏正则', 'error');
+    const id = 'nnps_rx_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    const payload = {
+      id,
+      scriptName: sr.scriptName || '宁宁专属状态栏',
+      findRegex: sr.findRegex,
+      replaceString: sr.replaceString || '',
+      trimStrings: [],
+      placement: [2],
+      disabled: false,
+      markdownOnly: true,
+      promptOnly: false,
+      runOnEdit: true,
+      substituteRegex: 0,
+      minDepth: null,
+      maxDepth: null
+    };
+    const safeName = (payload.scriptName || 'status_regex').replace(/[\\/:*?"<>|]/g, '_');
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+    downloadBlob(blob, `${safeName}.json`);
+    showToast('酒馆正则 JSON 已导出，可直接在正则扩展中导入！', 'success');
   }
 
   async function runRegenerateSingleBatchItem(idx) {
@@ -3826,6 +4076,8 @@ ${placementDirective}`;
     bindVal('#nnps-user-gender-sel', v => { store.prefs.defaultUserGender = v; saveStore(); });
     bindVal('#nnps-char-gender-sel', v => { store.prefs.defaultCharGender = v; saveStore(); });
     bindVal('#nnps-wblight-pref-sel', v => { store.prefs.wbLightPref = v; saveStore(); });
+    bindVal('#nnps-conquest-sel', v => { store.prefs.conquestDifficulty = v; saveStore(); });
+    bindVal('#nnps-greet-pov-sel', v => { store.prefs.greetingUserPov = v; saveStore(); });
     const autoPlaceChk = modal.querySelector('#nnps-wb-autoplace-chk');
     if (autoPlaceChk) autoPlaceChk.onchange = () => { store.prefs.wbAutoPlacement = autoPlaceChk.checked; saveStore(); };
     const copyErrBtn = modal.querySelector('#nnps-copy-err-btn');
@@ -3945,6 +4197,39 @@ ${placementDirective}`;
     modal.querySelectorAll('[data-altgreet]').forEach(ta => {
       ta.oninput = () => { uiState.cardMeta.alternateGreetings[Number(ta.getAttribute('data-altgreet'))] = ta.value; };
     });
+
+    // 专属状态栏 & 正则事件
+    const toggleStatus = modal.querySelector('#nnps-toggle-status');
+    if (toggleStatus) toggleStatus.onclick = () => { uiState.statusPanelOpen = !uiState.statusPanelOpen; renderModal(); };
+    bindVal('#nnps-status-style', v => { uiState.statusStyle = v; });
+    bindIn('#nnps-status-fields', v => { uiState.statusFieldsHint = v; });
+    const genStatusBtn = modal.querySelector('#nnps-gen-status-btn');
+    if (genStatusBtn) genStatusBtn.onclick = runGenerateStatusBarAndRegex;
+    const expRegexBtn = modal.querySelector('#nnps-export-regex-json');
+    if (expRegexBtn) expRegexBtn.onclick = exportStatusRegexJson;
+    const writeStatusWbBtn = modal.querySelector('#nnps-write-status-wb');
+    if (writeStatusWbBtn) writeStatusWbBtn.onclick = () => {
+      if (!uiState.statusResult.promptRule) return;
+      openWriteWorldbookDialog([{
+        title: (uiState.cardMeta.name ? `${uiState.cardMeta.name}·` : '') + '状态栏输出指令',
+        light: 'blue',
+        keys: '状态栏, status_bar',
+        position: 'at_depth',
+        role: 'system',
+        depth: 1,
+        order: 900,
+        content: uiState.statusResult.promptRule
+      }]);
+    };
+    bindIn('#nnps-status-prompt-ta', v => { uiState.statusResult.promptRule = v; });
+    bindIn('#nnps-status-regex-in', v => { uiState.statusResult.findRegex = v; });
+    bindIn('#nnps-status-html-ta', v => { uiState.statusResult.replaceString = v; });
+    const cpStatusP = modal.querySelector('#nnps-copy-status-prompt');
+    if (cpStatusP) cpStatusP.onclick = async () => { const ok = await copyText(uiState.statusResult.promptRule); showToast(ok ? '已复制状态栏指令' : '复制失败', ok ? 'success' : 'error'); };
+    const cpStatusR = modal.querySelector('#nnps-copy-status-regex');
+    if (cpStatusR) cpStatusR.onclick = async () => { const ok = await copyText(uiState.statusResult.findRegex); showToast(ok ? '已复制正则表达式' : '复制失败', ok ? 'success' : 'error'); };
+    const cpStatusH = modal.querySelector('#nnps-copy-status-html');
+    if (cpStatusH) cpStatusH.onclick = async () => { const ok = await copyText(uiState.statusResult.replaceString); showToast(ok ? '已复制美化 HTML' : '复制失败', ok ? 'success' : 'error'); };
 
     // 专注输出切换
     const focusBtn = modal.querySelector('#nnps-toggle-focus');
