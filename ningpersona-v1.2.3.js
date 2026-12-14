@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.2.2';
+  const VERSION = '1.3.0';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -285,6 +285,14 @@ Protagonist_Position:
         format: 'yaml',
         userPronoun: '{{user}}',
         charRefMode: 'single',
+        userBoundary: 'no_bond', // no_bond | with_bond | allow_create
+        defaultUserGender: '女',
+        defaultCharGender: '',
+        xmlTags: { user: '', char: '', worldbook: '' },
+        wbLightPref: 'auto', // auto | blue | green
+        wbAlwaysKeys: true,
+        wbAutoPlacement: true,
+        autoRetryCount: 2,
         userTemplateKey: 'user_detailed_yaml',
         charDepth: 'moderate',
         targetTokens: '',
@@ -306,6 +314,7 @@ Protagonist_Position:
       if (parsed.prefs && parsed.prefs.bannedWords === undefined) {
         merged.prefs.bannedWords = def.prefs.bannedWords;
       }
+      merged.prefs.xmlTags = Object.assign({}, def.prefs.xmlTags, (parsed.prefs && parsed.prefs.xmlTags) || {});
       merged.fabPos = Object.assign({}, def.fabPos, parsed.fabPos || {});
       merged.templates = Object.assign({}, def.templates, parsed.templates || {});
       if (!Array.isArray(merged.prompts) || !merged.prompts.length) {
@@ -458,7 +467,98 @@ Protagonist_Position:
     }
   }
 
-  function parseBatchEntries(rawText) {
+  function sanitizeXmlTag(raw) {
+    return String(raw || '').trim().replace(/^[<\/\s]+|[>\s]+$/g, '').replace(/[<>\s]/g, '');
+  }
+
+  function normalizeWbPosition(rawPos, rawRole, isUserRelated) {
+    const p = String(rawPos || '').toLowerCase().trim();
+    const r = String(rawRole || '').toLowerCase().trim();
+    let role = (r === 'user' || r === 'assistant' || r === 'system') ? r : (isUserRelated ? 'user' : 'system');
+    let position = 'before_character_definition';
+    if (p === 'at_depth' || p === 'depth' || p.startsWith('@d') || role === 'user' || role === 'assistant') {
+      position = 'at_depth';
+    } else if (p === 'after_char' || p === 'after_character_definition') {
+      position = 'after_character_definition';
+    } else if (p === 'before_char' || p === 'before_character_definition') {
+      position = 'before_character_definition';
+    } else if (isUserRelated) {
+      position = 'at_depth';
+      role = 'user';
+    }
+    return { position, role };
+  }
+
+  function wbPosToUiVal(position, role) {
+    if (position === 'after_character_definition' || position === 'after_char') return 'after_char';
+    if (position === 'at_depth') {
+      if (role === 'user') return 'at_depth:user';
+      if (role === 'assistant') return 'at_depth:assistant';
+      return 'at_depth:system';
+    }
+    return 'before_char';
+  }
+
+  function uiValToWbPos(val) {
+    if (val === 'after_char') return { position: 'after_character_definition', role: 'system' };
+    if (val === 'at_depth:user') return { position: 'at_depth', role: 'user' };
+    if (val === 'at_depth:assistant') return { position: 'at_depth', role: 'assistant' };
+    if (val === 'at_depth:system') return { position: 'at_depth', role: 'system' };
+    return { position: 'before_character_definition', role: 'system' };
+  }
+
+  function wbPosLabel(position, role, depth) {
+    if (position === 'after_character_definition' || position === 'after_char') return '角色定义后';
+    if (position === 'at_depth') {
+      const rLabel = role === 'user' ? '用户侧' : role === 'assistant' ? 'AI侧' : '系统';
+      return `@D${depth ?? 4}·${rLabel}`;
+    }
+    return '角色定义前';
+  }
+
+  function parseMetaFieldsFromHeader(headerText, fallbackTitle, idxOffset, defaultUserSide) {
+    const titleMatch = headerText.match(/^TITLE\s*:\s*(.+)$/im);
+    const keysMatch = headerText.match(/^KEYS\s*:\s*(.*)$/im);
+    const lightMatch = headerText.match(/^LIGHT\s*:\s*(blue|green)/im);
+    const posMatch = headerText.match(/^POSITION\s*:\s*([a-zA-Z_@0-9-]+)/im);
+    const roleMatch = headerText.match(/^ROLE\s*:\s*(system|user|assistant)/im);
+    const depthMatch = headerText.match(/^DEPTH\s*:\s*(\d+)/im);
+    const orderMatch = headerText.match(/^ORDER\s*:\s*(\d+)/im);
+
+    let light = lightMatch ? lightMatch[1].toLowerCase() : (store.prefs.wbLightPref === 'green' ? 'green' : 'blue');
+    if (store.prefs.wbLightPref === 'blue') light = 'blue';
+    else if (store.prefs.wbLightPref === 'green') light = 'green';
+
+    const norm = normalizeWbPosition(posMatch ? posMatch[1] : '', roleMatch ? roleMatch[1] : '', !!defaultUserSide);
+    const depth = depthMatch ? Math.max(0, Math.min(99, Number(depthMatch[1]))) : (norm.role === 'user' ? 2 : 4);
+    const order = orderMatch ? Math.max(0, Math.min(9999, Number(orderMatch[1]))) : (100 + (idxOffset || 0) * 10);
+
+    return {
+      title: titleMatch ? titleMatch[1].trim() : fallbackTitle,
+      keys: keysMatch ? keysMatch[1].trim() : '',
+      light,
+      position: norm.position,
+      role: norm.role,
+      depth,
+      order
+    };
+  }
+
+  function parseSingleWbMeta(rawText, defaultUserSide) {
+    const text = String(rawText || '').trim();
+    if (!text) return { meta: null, content: '' };
+    const metaStart = text.indexOf('===WB_META===');
+    const contentStart = text.indexOf('===WB_CONTENT===');
+    if (metaStart >= 0 && contentStart > metaStart) {
+      const header = text.slice(metaStart + '===WB_META==='.length, contentStart).trim();
+      const body = text.slice(contentStart + '===WB_CONTENT==='.length).replace(/===WB_END===/g, '').trim();
+      const meta = parseMetaFieldsFromHeader(header, '新建设定条目', 0, defaultUserSide);
+      return { meta, content: body };
+    }
+    return { meta: null, content: text };
+  }
+
+  function parseBatchEntries(rawText, defaultUserSide) {
     const text = String(rawText || '').trim();
     if (!text) return [];
     const results = [];
@@ -466,27 +566,22 @@ Protagonist_Position:
     let m;
     while ((m = blockRe.exec(text)) !== null) {
       const block = m[1].trim();
-      const titleMatch = block.match(/^TITLE\s*:\s*(.+)$/m);
-      const keysMatch = block.match(/^KEYS\s*:\s*(.*)$/m);
-      const lightMatch = block.match(/^LIGHT\s*:\s*(blue|green)/im);
-      const contentIdx = block.search(/^CONTENT\s*:/m);
+      const contentIdx = block.search(/^CONTENT\s*:/im);
+      const headerPart = contentIdx >= 0 ? block.slice(0, contentIdx) : block;
       let content = '';
       if (contentIdx >= 0) {
-        content = block.slice(contentIdx).replace(/^CONTENT\s*:\s*\r?\n?/, '').trim();
+        content = block.slice(contentIdx).replace(/^CONTENT\s*:\s*\r?\n?/i, '').trim();
       } else {
         content = block
-          .replace(/^TITLE\s*:.*$/m, '')
-          .replace(/^KEYS\s*:.*$/m, '')
-          .replace(/^LIGHT\s*:.*$/m, '')
+          .replace(/^(TITLE|KEYS|LIGHT|POSITION|ROLE|DEPTH|ORDER)\s*:.*$/gim, '')
           .trim();
       }
       if (content) {
+        const meta = parseMetaFieldsFromHeader(headerPart, `生成条目 ${results.length + 1}`, results.length, defaultUserSide);
         results.push({
           id: 'be_' + Date.now() + '_' + results.length,
           selected: true,
-          title: (titleMatch ? titleMatch[1].trim() : `生成条目 ${results.length + 1}`),
-          keys: keysMatch ? keysMatch[1].trim() : '',
-          light: lightMatch && lightMatch[1].toLowerCase() === 'green' ? 'green' : 'blue',
+          ...meta,
           content
         });
       }
@@ -497,12 +592,17 @@ Protagonist_Position:
     if (fallbackParts.length > 1) {
       return fallbackParts.map((part, idx) => {
         const firstLine = part.split(/\r?\n/)[0].replace(/^[#>*=\s]+|[<=\s]+$/g, '').slice(0, 26);
+        const norm = normalizeWbPosition('', '', !!defaultUserSide);
         return {
           id: 'be_' + Date.now() + '_' + idx,
           selected: true,
           title: firstLine || `生成条目 ${idx + 1}`,
           keys: '',
-          light: 'blue',
+          light: store.prefs.wbLightPref === 'green' ? 'green' : 'blue',
+          position: norm.position,
+          role: norm.role,
+          depth: norm.role === 'user' ? 2 : 4,
+          order: 100 + idx * 10,
           content: part
         };
       });
@@ -712,17 +812,19 @@ Protagonist_Position:
       content: mod.content || '',
       constant: mod.constant !== false && mod.light !== 'green',
       selective: true,
-      insertion_order: 100 + idx,
+      insertion_order: Number.isFinite(Number(mod.order)) ? Number(mod.order) : (100 + idx * 10),
       enabled: mod.enabled !== false,
-      position: 'before_char',
+      position: mod.position === 'after_character_definition' || mod.position === 'after_char' ? 'after_char' : 'before_char',
       use_regex: true,
       extensions: {
-        position: 0, exclude_recursion: false, display_index: idx, probability: 100,
-        useProbability: true, depth: 4, selectiveLogic: 0, outlet_name: '', group: '',
+        position: mod.position === 'at_depth' ? 4 : ((mod.position === 'after_character_definition' || mod.position === 'after_char') ? 1 : 0),
+        exclude_recursion: false, display_index: idx, probability: 100,
+        useProbability: true, depth: Number.isFinite(Number(mod.depth)) ? Number(mod.depth) : 4, selectiveLogic: 0, outlet_name: '', group: '',
         group_override: false, group_weight: 100, prevent_recursion: false,
         delay_until_recursion: false, scan_depth: null, match_whole_words: null,
         use_group_scoring: false, case_sensitive: null, automation_id: '',
-        role: 0, vectorized: false, sticky: 0, cooldown: 0, delay: 0
+        role: mod.role === 'user' ? 1 : (mod.role === 'assistant' ? 2 : 0),
+        vectorized: false, sticky: 0, cooldown: 0, delay: 0
       }
     }));
 
@@ -1019,6 +1121,13 @@ Protagonist_Position:
       for (const opts of items) {
         const keys = String(opts.keys || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
         const isConstant = opts.light !== 'green';
+        const posNorm = normalizeWbPosition(opts.position, opts.role, false);
+        const posObj = {
+          type: posNorm.position,
+          role: posNorm.role,
+          depth: Number.isFinite(Number(opts.depth)) ? Number(opts.depth) : 4,
+          order: Number.isFinite(Number(opts.order)) ? Number(opts.order) : 100
+        };
         if (opts.mode === 'update' && opts.targetUid != null && opts.targetUid !== '') {
           const idx = list.findIndex(e => String(e.uid) === String(opts.targetUid));
           if (idx >= 0) {
@@ -1026,7 +1135,8 @@ Protagonist_Position:
               ...list[idx],
               name: opts.title || list[idx].name,
               content: opts.content,
-              strategy: { ...(list[idx].strategy || {}), type: isConstant ? 'constant' : 'selective', keys }
+              strategy: { ...(list[idx].strategy || {}), type: isConstant ? 'constant' : 'selective', keys },
+              position: opts.applyPosition !== false ? { ...(list[idx].position || {}), ...posObj } : list[idx].position
             };
             continue;
           }
@@ -1042,7 +1152,7 @@ Protagonist_Position:
             keys_secondary: { logic: 'and_any', keys: [] },
             scan_depth: 'same_as_global'
           },
-          position: { type: 'before_character_definition', role: 'system', depth: 4, order: 100 },
+          position: posObj,
           content: opts.content,
           probability: 100,
           recursion: { prevent_incoming: false, prevent_outgoing: false, delay_until: null },
@@ -1056,10 +1166,72 @@ Protagonist_Position:
   // ==================== AI 生成引擎 ====================
 
   let activeGeneration = null;
+  let userStoppedFlag = false;
+
+  function maskSecretText(str) {
+    return String(str || '')
+      .replace(/sk-[a-zA-Z0-9_-]{6,}/g, 'sk-***')
+      .replace(/(Bearer\s+)[a-zA-Z0-9._-]{8,}/gi, '$1***');
+  }
+
+  function isRetryableApiError(err) {
+    if (!err || userStoppedFlag || err.name === 'AbortError') return false;
+    const status = Number(err.status || 0);
+    if (status === 400 || status === 401 || status === 403 || status === 404 || status === 422) return false;
+    if (status === 408 || status === 429 || status >= 500) return true;
+    const msg = String(err.message || err).toLowerCase();
+    if (/请先在|未检测到|api key|invalid_api_key|unauthorized|forbidden|not found|model.*not|content_filter|safety|prohibited/.test(msg)) return false;
+    if (/429|500|502|503|504|timeout|timed out|failed to fetch|network|load failed|空内容|empty|econnreset|socket/.test(msg)) return true;
+    return false;
+  }
+
+  function diagnoseApiError(err) {
+    const status = Number(err && err.status) || 0;
+    const rawMsg = maskSecretText((err && err.message) ? err.message : String(err || '未知错误'));
+    const lower = rawMsg.toLowerCase();
+    let summary = '生成请求失败';
+    let hint = '请稍后重试，或点右侧复制报错详情排查。';
+
+    if (status === 401 || status === 403 || /401|403|unauthorized|invalid_api_key|insufficient_quota/.test(lower)) {
+      summary = 'API Key 无效、无权限或额度不足';
+      hint = '请到「模板与设置 → 主/副 API」检查 Key 是否填错或余额不足。';
+    } else if (status === 404 || /404|model_not_found|not found/.test(lower)) {
+      summary = '接口地址或模型名称不存在 (404)';
+      hint = '请确认 Base URL 是否包含 /v1，以及模型名是否拼写正确。';
+    } else if (status === 429 || /429|rate limit|too many requests/.test(lower)) {
+      summary = '请求过于频繁或触发限流 (429)';
+      hint = '自动重试后仍被限流，请稍等几十秒或切换备用 API/模型。';
+    } else if (status >= 500 || /500|502|503|504|bad gateway|service unavailable/.test(lower)) {
+      summary = `上游服务端或反代暂时异常 (${status || '5xx'})`;
+      hint = '接口那边暂时开小差了，稍后再试或切换其他模型即可。';
+    } else if (/failed to fetch|load failed|networkerror|cors/.test(lower)) {
+      summary = '网络连接失败或被浏览器跨域 (CORS) 拦截';
+      hint = '请检查网络与反代地址，或直接切回「酒馆主 API」绕过跨域限制。';
+    } else if (/空内容|empty/.test(lower)) {
+      summary = '模型返回了空内容';
+      hint = '可能触发了风控审核，或副 API 的 Max Tokens 设置过小。';
+    } else if (/未检测到|请先在/.test(lower)) {
+      summary = rawMsg;
+      hint = '检查配置后重新点生成即可。';
+    }
+
+    const activeProfile = store.apiMode === 'custom' ? store.customApis.find(p => p.id === store.activeCustomApiId) : null;
+    const rawDetail = [
+      `时间: ${new Date().toLocaleString()}`,
+      `版本: v${VERSION}`,
+      `引擎: ${store.apiMode === 'custom' ? `副 API (${activeProfile?.name || '未命名'} / ${activeProfile?.model || '未填模型'})` : '酒馆主 API (TavernHelper)'}`,
+      status ? `状态码: ${status}` : '',
+      `原始报错: ${rawMsg}`
+    ].filter(Boolean).join('\n');
+
+    return { summary, hint, rawDetail };
+  }
 
   function stopCurrentGeneration() {
+    userStoppedFlag = true;
     if (!activeGeneration) return;
     try {
+      if (activeGeneration.retryTimer) clearTimeout(activeGeneration.retryTimer);
       if (activeGeneration.type === 'main') {
         const th = getTH();
         if (th && typeof th.stopGenerationById === 'function' && activeGeneration.genId) {
@@ -1073,16 +1245,55 @@ Protagonist_Position:
     activeGeneration = null;
   }
 
-  async function callAI({ systemPrompt, userPrompt, onChunk }) {
+  async function callAI({ systemPrompt, userPrompt, onChunk, onRetry }) {
     stopCurrentGeneration();
-    if (store.apiMode === 'custom') {
-      const profile = store.customApis.find(p => p.id === store.activeCustomApiId);
-      if (!profile || !profile.baseUrl || !profile.model) {
-        throw new Error('请先在「模板与设置」中添加并选中一个完整的副 API 配置');
+    userStoppedFlag = false;
+    const maxRetries = Math.max(0, Math.min(2, Number(store.prefs.autoRetryCount ?? 2) || 0));
+    let lastErr = null;
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      if (userStoppedFlag) {
+        const ae = new Error('已停止生成');
+        ae.name = 'AbortError';
+        throw ae;
       }
-      return await callCustomOpenAI(profile, systemPrompt, userPrompt, onChunk);
+      if (attempt > 0) {
+        const delayMs = attempt === 1 ? 1800 : 3000;
+        if (onRetry) onRetry(attempt, maxRetries);
+        await new Promise((resolve, reject) => {
+          const t = setTimeout(resolve, delayMs);
+          activeGeneration = { type: 'retry', retryTimer: t };
+        });
+        if (userStoppedFlag) {
+          const ae = new Error('已停止生成');
+          ae.name = 'AbortError';
+          throw ae;
+        }
+      }
+      try {
+        let out = '';
+        if (store.apiMode === 'custom') {
+          const profile = store.customApis.find(p => p.id === store.activeCustomApiId);
+          if (!profile || !profile.baseUrl || !profile.model) {
+            throw new Error('请先在「模板与设置」中添加并选中一个完整的副 API 配置');
+          }
+          out = await callCustomOpenAI(profile, systemPrompt, userPrompt, onChunk);
+        } else {
+          out = await callMainTavernAPI(systemPrompt, userPrompt, onChunk);
+        }
+        if (!String(out || '').trim()) {
+          throw new Error('模型返回了空内容 (empty response)');
+        }
+        return out;
+      } catch (err) {
+        lastErr = err;
+        if (attempt < maxRetries && isRetryableApiError(err)) {
+          continue;
+        }
+        throw err;
+      }
     }
-    return await callMainTavernAPI(systemPrompt, userPrompt, onChunk);
+    throw lastErr || new Error('生成失败');
   }
 
   async function callMainTavernAPI(systemPrompt, userPrompt, onChunk) {
@@ -1170,7 +1381,9 @@ Protagonist_Position:
       const resp = await WIN.fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(body), signal: abortCtrl.signal });
       if (!resp.ok) {
         const errText = await resp.text().catch(() => '');
-        throw new Error(`副 API 请求失败 (${resp.status})：${errText.slice(0, 200)}`);
+        const e = new Error(`副 API 请求失败 (${resp.status})：${errText.slice(0, 200)}`);
+        e.status = resp.status;
+        throw e;
       }
       if (!store.streamEnabled || !resp.body) {
         const data = await resp.json();
@@ -1280,6 +1493,9 @@ Protagonist_Position:
     // 输出与专注模式
     focusOutput: false,
     outputText: '',
+    singleWbMeta: null, // { title, light, keys, position, role, depth, order }
+    retryStatus: '',
+    lastError: null, // { summary, hint, rawDetail }
     isGenerating: false,
     generatedPack: [],
     activePackIdx: -1,
@@ -1318,9 +1534,38 @@ Protagonist_Position:
       ? '【输出格式】纯 YAML 格式，使用清晰的 `# >>> 模块名 <<<` 注释分隔，键值工整，禁止包裹多余的 Markdown 代码块围栏或解释文字。'
       : `【输出格式】${store.templates.hybrid_guide || DEFAULT_TEMPLATES.hybrid_guide}`;
 
+    const xmlTags = store.prefs.xmlTags || {};
+    const customXmlKey = uiState.targetType === 'user' ? 'user'
+      : (uiState.targetType === 'char' || uiState.targetType === 'custom_char') ? 'char'
+      : (uiState.targetType === 'worldbook' || uiState.targetType === 'world') ? 'worldbook' : '';
+    const customXmlTag = customXmlKey ? sanitizeXmlTag(xmlTags[customXmlKey]) : '';
+    const xmlTagRule = (customXmlTag && uiState.targetType !== 'audit')
+      ? `【自定义 XML 标签头铁律】每条设定正文的最外层**必须使用 \`<${customXmlTag}>\` 与 \`</${customXmlTag}>\` 完整包裹**，不要改用其他外层标签名。`
+      : '';
+
     const pronounRule = userPronoun === '{{user}}'
       ? '【用户人称锁定】全文指代用户时**必须统一使用 `{{user}}`**，严禁将用户与角色混淆或擅自替用户做决定（防穿皮套铁律）。'
       : `【用户人称锁定】全文指代用户时统一使用「${userPronoun}」，同时严禁将用户与角色混淆或擅自代演用户行为。`;
+
+    const userGender = store.prefs.defaultUserGender || '';
+    const charGender = store.prefs.defaultCharGender || '';
+    const genderRules = [];
+    if (userGender && uiState.targetType !== 'audit') {
+      genderRules.push(`【{{user}} 默认性别】{{user}} 的默认性别为「${userGender}」（除非用户输入中另有明确说明），称呼、代词与生理/服饰细节请严格保持一致。`);
+    }
+    if (charGender && (uiState.targetType === 'char' || uiState.targetType === 'custom_char') && !uiState.randomGender.trim()) {
+      genderRules.push(`【{{char}} 默认性别】目标角色的默认性别为「${charGender}」（除非用户输入中另有明确说明）。`);
+    }
+    const genderRule = genderRules.join('\n');
+
+    const userBoundary = store.prefs.userBoundary || 'no_bond';
+    const boundaryRule = (uiState.targetType === 'char' || uiState.targetType === 'custom_char' || uiState.targetType === 'world' || uiState.targetType === 'worldbook')
+      ? (userBoundary === 'no_bond'
+          ? '【{{user}} 无羁绊 / 严禁预设铁律】当前为「不认识 {{user}}」版本：角色此前与 {{user}} 互不相识，**严禁**在设定、过往或关系中给 {{user}} 捏造任何性格、外貌、背景、身份或情绪态度，也严禁替 {{user}} 说话或做动作，请完全留白供进酒馆后自然相识。'
+          : userBoundary === 'with_bond'
+            ? '【{{user}} 有羁绊 / 严禁乱改铁律】当前为「认识 {{user}}（有羁绊）」版本：可以围绕双方关系写羁绊与相处互动，但**只能严格依据本次提供的 {{user}} 设定内容**，严禁擅自篡改或脑补未提及的 {{user}} 性格、外貌、身份与过往，严禁代演 {{user}}。'
+            : '【{{user}} 剧本共创模式】允许围绕剧情与角色关系为 {{user}} 安排契合的身份与羁绊定位，但仍须尊重 {{user}} 主体性，禁止代演 {{user}} 对话与心理。')
+      : '';
 
     const charRefRule = (uiState.targetType === 'char' || uiState.targetType === 'custom_char' || uiState.targetType === 'world' || uiState.targetType === 'worldbook')
       ? (charRefMode === 'multi'
@@ -1328,16 +1573,50 @@ Protagonist_Position:
           : '【单人卡指代规则】当前为单人卡，指代主角时可使用角色本名或 `{{char}}`，前后统一不混淆。')
       : '';
 
-    const batchRule = batchCount > 1
-      ? `【批量多条目输出格式（严格遵守）】本次需要一次性输出 **${batchCount} 条** 彼此独立、可直接分别写入世界书的完整设定条目。每条必须严格用以下边界包裹，不要在边界外输出多余说明：
+    const wbLightPref = store.prefs.wbLightPref || 'auto';
+    const lightDirective = wbLightPref === 'blue'
+      ? 'LIGHT 必须填 blue（蓝灯常驻）'
+      : wbLightPref === 'green'
+        ? 'LIGHT 必须填 green（绿灯关键词触发）'
+        : 'LIGHT 由你根据条目重要性自动判断（核心常驻填 blue，按场景/词触发填 green）';
+    const keysDirective = 'KEYS 必填！提供 3～8 个高质量触发关键词（含全称、简称、昵称、相关词，用英文逗号分隔）；**即使是蓝灯（blue）也必须填写触发词**，方便后续一键切绿灯';
+    const placementDirective = store.prefs.wbAutoPlacement !== false
+      ? `POSITION 与 ROLE、DEPTH、ORDER 由你智能分配：
+- **凡是 {{user}} 人设或与 {{user}} 强相关的设定条目**，POSITION 必须填 \`at_depth\` 且 ROLE 必须填 \`user\`（绑定在用户侧），DEPTH 建议 1～3；
+- 普通世界观/大背景/基础规则：POSITION 填 \`before_char\`、ROLE 填 \`system\`、ORDER 建议 100～199；
+- 角色核心或扩展模块：POSITION 填 \`after_char\` 或 \`before_char\`、ROLE 填 \`system\`、ORDER 建议 200～399；
+- 需要强生效的互动/状态细节：POSITION 填 \`at_depth\`、ROLE 填 \`system\`（或 \`user\`）、DEPTH 建议 1～4、ORDER 建议 400～599。`
+      : '';
+
+    let batchRule = '';
+    if (batchCount > 1) {
+      batchRule = `【批量多条目输出格式（严格遵守）】本次需要一次性输出 **${batchCount} 条** 彼此独立、可直接分别写入世界书的完整设定条目。每条必须严格用以下边界包裹，不要在边界外输出多余说明：
 ===ENTRY_START===
 TITLE: <简短清晰的条目标题>
-KEYS: <触发关键词，用英文逗号分隔；常驻条目可留空>
-LIGHT: <blue 或 green>
+LIGHT: <blue 或 green；${lightDirective}>
+KEYS: <${keysDirective}>
+POSITION: <before_char / after_char / at_depth>
+ROLE: <system / user / assistant>
+DEPTH: <整数，如 2 或 4>
+ORDER: <整数，如 100、200、350>
 CONTENT:
 <该条目的完整设定正文>
-===ENTRY_END===`
-      : '';
+===ENTRY_END===
+${placementDirective}`;
+    } else if (uiState.targetType !== 'audit' && (store.prefs.wbAutoPlacement !== false || store.prefs.wbAlwaysKeys !== false)) {
+      batchRule = `【世界书元数据头（严格遵守）】请在正式设定正文的最前面先输出以下轻量元数据头，方便插件自动填入世界书参数（正文写在 ===WB_CONTENT=== 之后，不要加多余解释）：
+===WB_META===
+TITLE: <简短清晰的条目标题>
+LIGHT: <blue 或 green；${lightDirective}>
+KEYS: <${keysDirective}>
+POSITION: <before_char / after_char / at_depth>
+ROLE: <system / user / assistant>
+DEPTH: <整数，如 2 或 4>
+ORDER: <整数，如 100、200、350>
+===WB_CONTENT===
+<完整设定正文>
+${placementDirective}`;
+    }
 
     const flavorTexts = uiState.selectedFlavors
       .map(id => FLAVOR_OPTIONS.find(f => f.id === id))
@@ -1371,7 +1650,10 @@ CONTENT:
     const systemPrompt = [
       activePromptObj.systemPrompt,
       formatRule,
+      xmlTagRule,
       pronounRule,
+      genderRule,
+      boundaryRule,
       charRefRule,
       buildBannedRule(),
       partialRule,
@@ -2114,6 +2396,14 @@ CONTENT:
                 <option value="multi" ${store.prefs.charRefMode === 'multi' ? 'selected' : ''}>多人卡/模拟器（禁用 {{char}}，全用本名）</option>
               </select>
             </div>
+            <div>
+              <label class="nnps-label">Char 与 {{user}} 关系边界</label>
+              <select class="nnps-select" id="nnps-boundary-sel">
+                <option value="no_bond" ${(store.prefs.userBoundary || 'no_bond') === 'no_bond' ? 'selected' : ''}>🚫 不认识 {{user}}（无羁绊 / 严禁预设）</option>
+                <option value="with_bond" ${store.prefs.userBoundary === 'with_bond' ? 'selected' : ''}>💞 认识 {{user}}（有羁绊 / 仅依我方设定）</option>
+                <option value="allow_create" ${store.prefs.userBoundary === 'allow_create' ? 'selected' : ''}>🎭 自由共创 {{user}} 身份（强剧本/AU）</option>
+              </select>
+            </div>
           ` : isUser ? `
             <div>
               <label class="nnps-label">{{user}} 通用模板</label>
@@ -2125,7 +2415,43 @@ CONTENT:
               </select>
             </div>
           ` : ''}
+          ${!isAudit ? `
+            <div>
+              <label class="nnps-label">{{user}} 默认性别（自动记住）</label>
+              <select class="nnps-select" id="nnps-user-gender-sel">
+                <option value="女" ${(store.prefs.defaultUserGender ?? '女') === '女' ? 'selected' : ''}>♀ 女性（默认）</option>
+                <option value="男" ${store.prefs.defaultUserGender === '男' ? 'selected' : ''}>♂ 男性</option>
+                <option value="无性别" ${store.prefs.defaultUserGender === '无性别' ? 'selected' : ''}>⚧ 无性别/中性</option>
+                <option value="" ${store.prefs.defaultUserGender === '' ? 'selected' : ''}>不限定</option>
+              </select>
+            </div>
+            ${isCharLike ? `
+              <div>
+                <label class="nnps-label">{{char}} 默认性别</label>
+                <select class="nnps-select" id="nnps-char-gender-sel">
+                  <option value="" ${!store.prefs.defaultCharGender ? 'selected' : ''}>不限定（按灵感/随机）</option>
+                  <option value="男" ${store.prefs.defaultCharGender === '男' ? 'selected' : ''}>♂ 男性</option>
+                  <option value="女" ${store.prefs.defaultCharGender === '女' ? 'selected' : ''}>♀ 女性</option>
+                  <option value="无性别" ${store.prefs.defaultCharGender === '无性别' ? 'selected' : ''}>⚧ 无性别/中性</option>
+                </select>
+              </div>
+            ` : ''}
+            <div>
+              <label class="nnps-label">世界书灯色（默认均配触发词）</label>
+              <select class="nnps-select" id="nnps-wblight-pref-sel">
+                <option value="auto" ${(store.prefs.wbLightPref || 'auto') === 'auto' ? 'selected' : ''}>🤖 AI 自动判断（仍配触发词）</option>
+                <option value="blue" ${store.prefs.wbLightPref === 'blue' ? 'selected' : ''}>🔵 蓝灯常驻（仍配触发词）</option>
+                <option value="green" ${store.prefs.wbLightPref === 'green' ? 'selected' : ''}>🟢 绿灯关键词触发</option>
+              </select>
+            </div>
+          ` : ''}
         </div>
+        ${!isAudit ? `
+          <label class="nnps-row" style="cursor:pointer;font-size:12px;">
+            <input type="checkbox" id="nnps-wb-autoplace-chk" ${store.prefs.wbAutoPlacement !== false ? 'checked' : ''} />
+            <span>🧭 由 AI 自动决定深度/顺序（{{user}} 相关设定自动绑定用户侧 @D·user）</span>
+          </label>
+        ` : ''}
 
         ${isCharLike ? `
           <div class="nnps-grid-2">
@@ -2366,8 +2692,45 @@ CONTENT:
           ` : ''}
         </div>
 
+        ${uiState.retryStatus ? `
+          <div style="padding:8px 10px;border-radius:10px;background:rgba(246,185,59,0.14);border:1px solid rgba(246,185,59,0.45);font-size:12px;color:var(--nnps-text);">
+            🔄 ${escHtml(uiState.retryStatus)}
+          </div>
+        ` : ''}
+
+        ${uiState.lastError ? `
+          <div style="padding:10px;border-radius:10px;background:rgba(255,107,129,0.12);border:1px solid rgba(255,107,129,0.45);display:flex;flex-direction:column;gap:6px;min-width:0;max-width:100%;">
+            <div class="nnps-row" style="justify-content:space-between;align-items:flex-start;">
+              <div style="min-width:0;flex:1;">
+                <div style="font-weight:700;font-size:13px;color:var(--nnps-danger);">⚠️ ${escHtml(uiState.lastError.summary)}</div>
+                <div class="nnps-muted" style="margin-top:2px;">${escHtml(uiState.lastError.hint)}</div>
+              </div>
+              <div class="nnps-row" style="flex-shrink:0;">
+                <button class="nnps-btn sm" id="nnps-copy-err-btn">📋 复制报错</button>
+                <button class="nnps-btn sm" id="nnps-dismiss-err-btn">✕</button>
+              </div>
+            </div>
+            <details style="font-size:11.5px;color:var(--nnps-muted);">
+              <summary style="cursor:pointer;">查看原始报错详情（API Key 已自动打码）</summary>
+              <pre class="nnps-pre" style="margin-top:4px;max-height:110px;font-size:11px;">${escHtml(uiState.lastError.rawDetail)}</pre>
+            </details>
+          </div>
+        ` : ''}
+
         ${(isCharLike || isWorld) && uiState.generatedPack.length > 0 ? renderStepPackBar() : ''}
         ${uiState.batchEntries.length > 0 ? renderBatchCardsSection() : ''}
+
+        ${!uiState.batchEntries.length && uiState.singleWbMeta ? `
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;">
+              <span class="nnps-label" style="margin:0;">🧭 AI 推荐世界书参数（写入世界书时自动带入）</span>
+              <span class="nnps-badge accent">${uiState.singleWbMeta.light === 'green' ? '🟢 绿灯' : '🔵 蓝灯'} · ${escHtml(wbPosLabel(uiState.singleWbMeta.position, uiState.singleWbMeta.role, uiState.singleWbMeta.depth))} · 顺序 ${uiState.singleWbMeta.order}</span>
+            </div>
+            <div class="nnps-muted" style="word-break:break-word;">
+              <b>标题：</b>${escHtml(uiState.singleWbMeta.title || '新建设定条目')} ｜ <b>触发词：</b>${escHtml(uiState.singleWbMeta.keys || '（无）')}
+            </div>
+          </div>
+        ` : ''}
 
         <div>
           <div class="nnps-card-title" style="margin-bottom:6px;">
@@ -2420,11 +2783,22 @@ CONTENT:
               <span class="nnps-badge accent">约 ${estimateTokens(entry.content)} tok</span>
             </div>
             <div class="nnps-grid-2">
-              <input class="nnps-input" style="padding:4px 8px;" data-bkeys="${idx}" value="${escHtml(entry.keys)}" placeholder="触发关键词（逗号分隔，绿灯生效）" />
+              <input class="nnps-input" style="padding:4px 8px;" data-bkeys="${idx}" value="${escHtml(entry.keys)}" placeholder="触发关键词（逗号分隔，蓝灯也会保留）" />
               <select class="nnps-select" style="padding:4px 8px;" data-blight="${idx}">
                 <option value="blue" ${entry.light !== 'green' ? 'selected' : ''}>🔵 蓝灯（常驻）</option>
                 <option value="green" ${entry.light === 'green' ? 'selected' : ''}>🟢 绿灯（关键词触发）</option>
               </select>
+            </div>
+            <div class="nnps-row" style="gap:6px;">
+              <select class="nnps-select" style="padding:4px 8px;flex:1;min-width:130px;font-size:12px;" data-bpos="${idx}">
+                <option value="before_char" ${wbPosToUiVal(entry.position, entry.role) === 'before_char' ? 'selected' : ''}>角色定义前</option>
+                <option value="after_char" ${wbPosToUiVal(entry.position, entry.role) === 'after_char' ? 'selected' : ''}>角色定义后</option>
+                <option value="at_depth:user" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:user' ? 'selected' : ''}>👤 @D 用户侧 (user)</option>
+                <option value="at_depth:system" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:system' ? 'selected' : ''}>⚙️ @D 系统 (system)</option>
+                <option value="at_depth:assistant" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:assistant' ? 'selected' : ''}>🤖 @D AI侧 (assistant)</option>
+              </select>
+              <input class="nnps-input" type="number" min="0" max="99" style="width:74px;padding:4px 6px;font-size:12px;" data-bdepth="${idx}" value="${Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : 4}" title="插入深度 @D" placeholder="深度" />
+              <input class="nnps-input" type="number" min="0" max="9999" style="width:82px;padding:4px 6px;font-size:12px;" data-border="${idx}" value="${Number.isFinite(Number(entry.order)) ? Number(entry.order) : 100}" title="顺序 Order" placeholder="顺序" />
             </div>
             <textarea class="nnps-textarea" style="min-height:90px;font-size:12px;" data-bcontent="${idx}">${escHtml(entry.content)}</textarea>
             <div class="nnps-row">
@@ -2707,11 +3081,19 @@ CONTENT:
     };
     return `
       <div class="nnps-card">
-        <div class="nnps-card-title"><span>生成引擎设置</span></div>
+        <div class="nnps-card-title"><span>生成引擎与自动重试</span></div>
         <label class="nnps-row" style="cursor:pointer;">
           <input type="checkbox" id="nnps-stream-chk" ${store.streamEnabled ? 'checked' : ''} />
           <span>启用流式输出（边生成边显示）</span>
         </label>
+        <div>
+          <label class="nnps-label">网络波动 / 429 限流 / 空回复时自动重试次数（401/404 配置错不会盲目重试）</label>
+          <select class="nnps-select" id="nnps-retry-sel">
+            <option value="2" ${Number(store.prefs.autoRetryCount ?? 2) === 2 ? 'selected' : ''}>自动重试 2 次（推荐，手机切后台防断连）</option>
+            <option value="1" ${Number(store.prefs.autoRetryCount ?? 2) === 1 ? 'selected' : ''}>自动重试 1 次</option>
+            <option value="0" ${Number(store.prefs.autoRetryCount ?? 2) === 0 ? 'selected' : ''}>关闭自动重试</option>
+          </select>
+        </div>
         <div class="nnps-muted">酒馆主 API 通过 TavernHelper.generateRaw 静默调用，不污染当前聊天记录；也可以下方添加多个 OpenAI 兼容副 API 随时切换。</div>
       </div>
 
@@ -2770,7 +3152,29 @@ CONTENT:
     const curTplObj = isCustomTpl ? store.customTemplates.find(t => t.id === uiState.editingTemplateKey) : null;
     const curTplContent = isCustomTpl ? (curTplObj?.content || '') : (store.templates[uiState.editingTemplateKey] || '');
 
+    const xmlTags = store.prefs.xmlTags || {};
     return `
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>🏷️ 自定义 XML 标签头（留空用默认，自动记住）</span>
+        </div>
+        <div class="nnps-muted">填写标签名即可（不用自己加尖括号），生成正文时会自动要求最外层用 <code>&lt;标签名&gt;...&lt;/标签名&gt;</code> 包裹。</div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">{{user}} 外层标签名</label>
+            <input class="nnps-input" id="nnps-xmltag-user" placeholder="如：user_persona 或 主角人设" value="${escHtml(xmlTags.user || '')}" />
+          </div>
+          <div>
+            <label class="nnps-label">{{char}} 外层标签名</label>
+            <input class="nnps-input" id="nnps-xmltag-char" placeholder="如：char_profile 或 角色设定" value="${escHtml(xmlTags.char || '')}" />
+          </div>
+          <div>
+            <label class="nnps-label">世界书 / 大世界外层标签名</label>
+            <input class="nnps-input" id="nnps-xmltag-wb" placeholder="如：world_info 或 核心" value="${escHtml(xmlTags.worldbook || '')}" />
+          </div>
+        </div>
+      </div>
+
       <div class="nnps-card">
         <div class="nnps-card-title">
           <span>提示词组管理（支持多组保存 + 一键恢复默认）</span>
@@ -2952,11 +3356,15 @@ CONTENT:
     };
     await loadFirstEntries();
 
-    const defaultTitle = singleOverride
-      ? singleOverride.title
-      : (uiState.generatedPack[uiState.activePackIdx]?.title) || uiState.selectedWbEntries[0]?.name || '新建设定条目';
-    const defaultLight = singleOverride ? singleOverride.light : 'blue';
-    const defaultKeys = singleOverride ? singleOverride.keys : '';
+    const sMeta = singleOverride || uiState.singleWbMeta || {};
+    const defaultTitle = sMeta.title
+      || (uiState.generatedPack[uiState.activePackIdx]?.title) || uiState.selectedWbEntries[0]?.name || '新建设定条目';
+    const defaultLight = sMeta.light || (store.prefs.wbLightPref === 'green' ? 'green' : 'blue');
+    const defaultKeys = sMeta.keys || '';
+    const defaultPosNorm = normalizeWbPosition(sMeta.position, sMeta.role, uiState.targetType === 'user');
+    const defaultPosUi = wbPosToUiVal(defaultPosNorm.position, defaultPosNorm.role);
+    const defaultDepth = Number.isFinite(Number(sMeta.depth)) ? Number(sMeta.depth) : (defaultPosNorm.role === 'user' ? 2 : 4);
+    const defaultOrder = Number.isFinite(Number(sMeta.order)) ? Number(sMeta.order) : 100;
     const singleContent = singleOverride ? singleOverride.content : uiState.outputText;
 
     const renderDlg = () => {
@@ -3014,7 +3422,29 @@ CONTENT:
                 </select>
               </div>
             </div>
-            <div><label class="nnps-label">触发关键词（逗号分隔，绿灯时生效）</label><input class="nnps-input" id="nnps-dlg-keys" value="${escHtml(defaultKeys)}" placeholder="例如：角色名, 昵称" /></div>
+            <div><label class="nnps-label">触发关键词（逗号分隔，蓝灯也会保留方便随时切绿灯）</label><input class="nnps-input" id="nnps-dlg-keys" value="${escHtml(defaultKeys)}" placeholder="例如：角色名, 昵称" /></div>
+            <div class="nnps-grid-2">
+              <div>
+                <label class="nnps-label">插入位置与角色侧</label>
+                <select class="nnps-select" id="nnps-dlg-pos">
+                  <option value="before_char" ${defaultPosUi === 'before_char' ? 'selected' : ''}>角色定义前</option>
+                  <option value="after_char" ${defaultPosUi === 'after_char' ? 'selected' : ''}>角色定义后</option>
+                  <option value="at_depth:user" ${defaultPosUi === 'at_depth:user' ? 'selected' : ''}>👤 @D 用户侧 (user)</option>
+                  <option value="at_depth:system" ${defaultPosUi === 'at_depth:system' ? 'selected' : ''}>⚙️ @D 系统 (system)</option>
+                  <option value="at_depth:assistant" ${defaultPosUi === 'at_depth:assistant' ? 'selected' : ''}>🤖 @D AI侧 (assistant)</option>
+                </select>
+              </div>
+              <div class="nnps-row" style="gap:6px;align-items:flex-end;">
+                <div style="flex:1;min-width:0;">
+                  <label class="nnps-label">深度 @D</label>
+                  <input class="nnps-input" type="number" min="0" max="99" id="nnps-dlg-depth" value="${defaultDepth}" />
+                </div>
+                <div style="flex:1;min-width:0;">
+                  <label class="nnps-label">顺序 Order</label>
+                  <input class="nnps-input" type="number" min="0" max="9999" id="nnps-dlg-order" value="${defaultOrder}" />
+                </div>
+              </div>
+            </div>
           `}
           <div class="nnps-row" style="justify-content:flex-end;">
             <button class="nnps-btn sm" id="nnps-dlg-cancel">取消</button>
@@ -3053,18 +3483,36 @@ CONTENT:
         const books = [...selectedBooks];
         try {
           if (isBulk) {
-            const payload = customItems.map(it => ({ mode: 'create', title: it.title || '新建设定条目', light: it.light || 'blue', keys: it.keys || '', content: it.content || '' }));
+            const payload = customItems.map(it => ({
+              mode: 'create',
+              title: it.title || '新建设定条目',
+              light: it.light || 'blue',
+              keys: it.keys || '',
+              position: it.position || 'before_character_definition',
+              role: it.role || 'system',
+              depth: Number.isFinite(Number(it.depth)) ? Number(it.depth) : 4,
+              order: Number.isFinite(Number(it.order)) ? Number(it.order) : 100,
+              content: it.content || ''
+            }));
             for (const bn of books) await writeEntriesToWorldbook(bn, payload);
             showToast(`已将 ${payload.length} 个条目批量写入 ${books.length} 本世界书！`, 'success');
           } else {
             const title = mask.querySelector('#nnps-dlg-title').value.trim() || '新建设定条目';
             const light = mask.querySelector('#nnps-dlg-light').value;
             const keys = mask.querySelector('#nnps-dlg-keys').value;
+            const posParsed = uiValToWbPos(mask.querySelector('#nnps-dlg-pos').value);
+            const depth = Number(mask.querySelector('#nnps-dlg-depth').value);
+            const order = Number(mask.querySelector('#nnps-dlg-order').value);
             for (let i = 0; i < books.length; i++) {
               await writeEntriesToWorldbook(books[i], [{
                 mode: (writeMode === 'update' && i === 0) ? 'update' : 'create',
                 targetUid: (writeMode === 'update' && i === 0) ? (uidSel ? uidSel.value : targetUid) : '',
-                title, light, keys, content: singleContent
+                title, light, keys,
+                position: posParsed.position,
+                role: posParsed.role,
+                depth: Number.isFinite(depth) ? depth : 4,
+                order: Number.isFinite(order) ? order : 100,
+                content: singleContent
               }]);
             }
             showToast(`已成功写入 ${books.length} 本世界书`, 'success');
@@ -3186,6 +3634,12 @@ CONTENT:
     const sys = [
       '你是一位擅长高质感互动开场白的资深叙事作者。',
       '【人称锁定】称呼用户统一使用 `{{user}}`，禁止替 {{user}} 决定动作、心理或台词（严禁抢话）。',
+      store.prefs.defaultUserGender ? `【{{user}} 默认性别】{{user}} 为「${store.prefs.defaultUserGender}」，代词与称呼请保持一致。` : '',
+      (store.prefs.userBoundary || 'no_bond') === 'no_bond'
+        ? '【无羁绊/严禁预设】角色此前不认识 {{user}}，开场白禁止预设 {{user}} 的性格、身份、外貌或过往。'
+        : store.prefs.userBoundary === 'with_bond'
+          ? '【有羁绊但禁乱改】开场白可体现已有羁绊，但严禁擅自脑补或篡改设定中未提及的 {{user}} 细节。'
+          : '',
       store.prefs.charRefMode === 'multi' ? '【多人卡铁律】严禁出现 `{{char}}` 宏，一律用角色具体姓名。' : '',
       buildBannedRule(),
       wantAlts
@@ -3213,7 +3667,7 @@ CONTENT:
       uiState.cardMetaOpen = true;
       showToast(wantAlts ? `已生成主开场白 + ${uiState.cardMeta.alternateGreetings.length} 个备选！` : '开场白已生成并填入！', 'success');
     } catch (err) {
-      showToast(err?.message || '开场白生成失败', 'error');
+      if (err && err.name === 'AbortError') showToast('已停止生成'); else { uiState.lastError = diagnoseApiError(err); showToast(uiState.lastError.summary, 'error'); }
     } finally {
       uiState.isGenerating = false;
       renderModal();
@@ -3240,7 +3694,7 @@ CONTENT:
         showToast(`已重新生成「${item.title}」`, 'success');
       }
     } catch (err) {
-      showToast(err?.message || '重生失败', 'error');
+      if (err && err.name === 'AbortError') showToast('已停止生成'); else { uiState.lastError = diagnoseApiError(err); showToast(uiState.lastError.summary, 'error'); }
     } finally {
       uiState.isGenerating = false;
       renderModal();
@@ -3261,7 +3715,7 @@ CONTENT:
         showToast('已完成禁词局部清洗！', 'success');
       }
     } catch (err) {
-      showToast(err?.message || '清洗失败', 'error');
+      if (err && err.name === 'AbortError') showToast('已停止生成'); else { uiState.lastError = diagnoseApiError(err); showToast(uiState.lastError.summary, 'error'); }
     } finally {
       uiState.isGenerating = false;
       renderModal();
@@ -3339,6 +3793,10 @@ CONTENT:
     modal.querySelectorAll('[data-target]').forEach(btn => {
       btn.onclick = async () => {
         uiState.targetType = btn.getAttribute('data-target');
+        if (uiState.targetType === 'custom_char' && (store.prefs.userBoundary || 'no_bond') === 'no_bond') {
+          store.prefs.userBoundary = 'with_bond';
+          saveStore();
+        }
         if (uiState.targetType === 'worldbook' && !uiState.wbLoaded) {
           uiState.wbList = await listWorldbooksPrioritized();
           uiState.wbLoaded = true;
@@ -3364,6 +3822,20 @@ CONTENT:
     bindVal('#nnps-pronoun-sel', v => { store.prefs.userPronoun = v; saveStore(); });
     bindVal('#nnps-batch-sel', v => { store.prefs.batchCount = Number(v) || 1; saveStore(); renderModal(); });
     bindVal('#nnps-charref-sel', v => { store.prefs.charRefMode = v; saveStore(); });
+    bindVal('#nnps-boundary-sel', v => { store.prefs.userBoundary = v; saveStore(); });
+    bindVal('#nnps-user-gender-sel', v => { store.prefs.defaultUserGender = v; saveStore(); });
+    bindVal('#nnps-char-gender-sel', v => { store.prefs.defaultCharGender = v; saveStore(); });
+    bindVal('#nnps-wblight-pref-sel', v => { store.prefs.wbLightPref = v; saveStore(); });
+    const autoPlaceChk = modal.querySelector('#nnps-wb-autoplace-chk');
+    if (autoPlaceChk) autoPlaceChk.onchange = () => { store.prefs.wbAutoPlacement = autoPlaceChk.checked; saveStore(); };
+    const copyErrBtn = modal.querySelector('#nnps-copy-err-btn');
+    if (copyErrBtn) copyErrBtn.onclick = async () => {
+      if (!uiState.lastError) return;
+      const ok = await copyText(uiState.lastError.rawDetail);
+      showToast(ok ? '报错详情已复制（Key 已自动打码）' : '复制失败', ok ? 'success' : 'error');
+    };
+    const dismissErrBtn = modal.querySelector('#nnps-dismiss-err-btn');
+    if (dismissErrBtn) dismissErrBtn.onclick = () => { uiState.lastError = null; renderModal(); };
     bindVal('#nnps-usertpl-sel', v => { uiState.selectedUserTemplate = v; store.prefs.userTemplateKey = v; saveStore(); });
     bindVal('#nnps-chardepth-sel', v => { store.prefs.charDepth = v; saveStore(); });
     bindIn('#nnps-target-tokens', v => { store.prefs.targetTokens = v; saveStore(); });
@@ -3509,6 +3981,22 @@ CONTENT:
     });
     modal.querySelectorAll('[data-blight]').forEach(sel => {
       sel.onchange = () => { const i = Number(sel.getAttribute('data-blight')); if (uiState.batchEntries[i]) uiState.batchEntries[i].light = sel.value; };
+    });
+    modal.querySelectorAll('[data-bpos]').forEach(sel => {
+      sel.onchange = () => {
+        const i = Number(sel.getAttribute('data-bpos'));
+        if (uiState.batchEntries[i]) {
+          const p = uiValToWbPos(sel.value);
+          uiState.batchEntries[i].position = p.position;
+          uiState.batchEntries[i].role = p.role;
+        }
+      };
+    });
+    modal.querySelectorAll('[data-bdepth]').forEach(inp => {
+      inp.oninput = () => { const i = Number(inp.getAttribute('data-bdepth')); if (uiState.batchEntries[i]) uiState.batchEntries[i].depth = Number(inp.value) || 0; };
+    });
+    modal.querySelectorAll('[data-border]').forEach(inp => {
+      inp.oninput = () => { const i = Number(inp.getAttribute('data-border')); if (uiState.batchEntries[i]) uiState.batchEntries[i].order = Number(inp.value) || 100; };
     });
     modal.querySelectorAll('[data-bcontent]').forEach(ta => {
       ta.oninput = () => { const i = Number(ta.getAttribute('data-bcontent')); if (uiState.batchEntries[i]) uiState.batchEntries[i].content = ta.value; };
@@ -3686,32 +4174,58 @@ CONTENT:
     const { systemPrompt, userPrompt } = buildPromptPair(overrideModule);
     uiState.isGenerating = true;
     uiState.outputText = '';
+    uiState.singleWbMeta = null;
+    uiState.retryStatus = '';
+    uiState.lastError = null;
     if (!overrideModule) uiState.batchEntries = [];
     renderModal();
+
+    const defaultUserSide = uiState.targetType === 'user';
 
     try {
       const result = await callAI({
         systemPrompt,
         userPrompt,
         onChunk: txt => {
+          uiState.retryStatus = '';
           uiState.outputText = txt;
           const outEl = overlayEl && overlayEl.querySelector('#nnps-output');
           if (outEl) { outEl.value = txt; outEl.scrollTop = outEl.scrollHeight; }
+        },
+        onRetry: (attempt, maxRetries) => {
+          uiState.retryStatus = `遇到网络波动或限流，正在自动重试 (${attempt}/${maxRetries})...`;
+          renderModal();
         }
       });
-      uiState.outputText = (result || uiState.outputText || '').trim();
-      if (batchCount > 1 && uiState.outputText) uiState.batchEntries = parseBatchEntries(uiState.outputText);
+      uiState.retryStatus = '';
+      const rawOut = (result || uiState.outputText || '').trim();
+      if (batchCount > 1 && rawOut) {
+        uiState.outputText = rawOut;
+        uiState.batchEntries = parseBatchEntries(rawOut, defaultUserSide);
+      } else {
+        const parsedSingle = parseSingleWbMeta(rawOut, defaultUserSide);
+        uiState.singleWbMeta = parsedSingle.meta;
+        uiState.outputText = parsedSingle.content;
+      }
 
       if (batchCount === 1 && (uiState.targetType === 'char' || uiState.targetType === 'custom_char' || uiState.targetType === 'world')) {
+        const sm = uiState.singleWbMeta || {};
         if (overrideModule) {
-          uiState.generatedPack.push({ id: overrideModule.id, title: overrideModule.label, tag: overrideModule.tag, content: uiState.outputText, constant: true });
+          uiState.generatedPack.push({
+            id: overrideModule.id, title: sm.title || overrideModule.label, tag: overrideModule.tag,
+            content: uiState.outputText, constant: sm.light !== 'green', light: sm.light || 'blue',
+            keys: sm.keys || '', position: sm.position || 'before_character_definition',
+            role: sm.role || 'system', depth: sm.depth ?? 4, order: sm.order ?? 200
+          });
           uiState.activePackIdx = uiState.generatedPack.length - 1;
         } else {
           uiState.generatedPack = [{
             id: uiState.targetType === 'world' ? 'core' : 'main',
-            title: uiState.targetType === 'world' ? '<核心>主卡' : '主卡人设',
+            title: sm.title || (uiState.targetType === 'world' ? '<核心>主卡' : '主卡人设'),
             tag: uiState.targetType === 'world' ? '核心' : 'character_core',
-            content: uiState.outputText, constant: true
+            content: uiState.outputText, constant: sm.light !== 'green', light: sm.light || 'blue',
+            keys: sm.keys || '', position: sm.position || 'before_character_definition',
+            role: sm.role || 'system', depth: sm.depth ?? 4, order: sm.order ?? 100
           }];
           uiState.activePackIdx = 0;
         }
@@ -3727,10 +4241,16 @@ CONTENT:
       }
       showToast(uiState.batchEntries.length ? `已生成并拆分 ${uiState.batchEntries.length} 条设定！` : '生成完成，已自动缓存至历史', 'success');
     } catch (err) {
-      if (err && err.name === 'AbortError') showToast('已停止生成');
-      else showToast(err?.message || '生成失败', 'error');
+      uiState.retryStatus = '';
+      if (err && err.name === 'AbortError') {
+        showToast('已停止生成');
+      } else {
+        uiState.lastError = diagnoseApiError(err);
+        showToast(uiState.lastError.summary, 'error');
+      }
     } finally {
       uiState.isGenerating = false;
+      uiState.retryStatus = '';
       renderModal();
     }
   }
@@ -3822,6 +4342,19 @@ CONTENT:
     });
     const streamChk = modal.querySelector('#nnps-stream-chk');
     if (streamChk) streamChk.onchange = () => { store.streamEnabled = streamChk.checked; saveStore(); };
+    const retrySel = modal.querySelector('#nnps-retry-sel');
+    if (retrySel) retrySel.onchange = () => { store.prefs.autoRetryCount = Number(retrySel.value) || 0; saveStore(); };
+    const bindXmlTag = (sel, key) => {
+      const el = modal.querySelector(sel);
+      if (el) el.oninput = () => {
+        store.prefs.xmlTags = store.prefs.xmlTags || {};
+        store.prefs.xmlTags[key] = sanitizeXmlTag(el.value);
+        saveStore();
+      };
+    };
+    bindXmlTag('#nnps-xmltag-user', 'user');
+    bindXmlTag('#nnps-xmltag-char', 'char');
+    bindXmlTag('#nnps-xmltag-wb', 'worldbook');
     const newApiBtn = modal.querySelector('#nnps-new-api-btn');
     if (newApiBtn) newApiBtn.onclick = () => { uiState.editingApiId = ''; renderModal(); };
     modal.querySelectorAll('[data-api-use]').forEach(btn => {
