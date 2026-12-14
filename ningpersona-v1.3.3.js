@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.1';
+  const VERSION = '1.3.3';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -26,6 +26,33 @@
     '喉结滚动',
     '漫不经心',
     '低笑一声'
+  ];
+
+  const DEFAULT_BANNED_SETS = [
+    {
+      id: 'ban_default',
+      name: '通用去 AI 味（默认）',
+      builtin: true,
+      words: DEFAULT_BANNED_PRESET.join(', ')
+    },
+    {
+      id: 'ban_pure_love',
+      name: '现代纯爱去油腻版',
+      builtin: true,
+      words: [...DEFAULT_BANNED_PRESET, '邪魅一笑', '嘴角勾起一抹弧度', '女人你在玩火', '命都给你', '禁锢', '窒息的爱'].join(', ')
+    },
+    {
+      id: 'ban_ancient',
+      name: '古风仙侠去现代味',
+      builtin: true,
+      words: ['不是……是格式', '破折号', '揉进骨血', '稳稳接住', '嘴角勾起一抹弧度', '眼尾泛红', '喉结滚动', '漫不经心', '气场全开', '攻略', '打卡', '社恐', '社牛'].join(', ')
+    },
+    {
+      id: 'ban_empty',
+      name: '无禁词（自由发挥）',
+      builtin: true,
+      words: ''
+    }
   ];
 
   // ==================== 默认内置提示词与纯净通用模板（零私人数据） ====================
@@ -280,6 +307,8 @@ Protagonist_Position:
       customApis: [],
       activePromptId: 'default_general',
       prompts: JSON.parse(JSON.stringify(DEFAULT_PROMPTS)),
+      activeBannedSetId: 'ban_default',
+      bannedSets: JSON.parse(JSON.stringify(DEFAULT_BANNED_SETS)),
       templates: JSON.parse(JSON.stringify(DEFAULT_TEMPLATES)),
       customTemplates: [],
       prefs: {
@@ -289,6 +318,7 @@ Protagonist_Position:
         userBoundary: 'no_bond', // no_bond | with_bond | allow_create
         defaultUserGender: '女',
         defaultCharGender: '',
+        mustKeepFields: '生日, 小名',
         greetingUserPov: '你',
         conquestDifficulty: '',
         xmlTags: { user: '', char: '', worldbook: '' },
@@ -322,6 +352,20 @@ Protagonist_Position:
       merged.templates = Object.assign({}, def.templates, parsed.templates || {});
       if (!Array.isArray(merged.prompts) || !merged.prompts.length) {
         merged.prompts = JSON.parse(JSON.stringify(DEFAULT_PROMPTS));
+      }
+      if (!Array.isArray(merged.bannedSets) || !merged.bannedSets.length) {
+        merged.bannedSets = JSON.parse(JSON.stringify(DEFAULT_BANNED_SETS));
+        if (merged.prefs.bannedWords !== undefined) {
+          merged.bannedSets[0].words = merged.prefs.bannedWords;
+        }
+      }
+      if (!merged.bannedSets.some(b => b.id === merged.activeBannedSetId)) {
+        merged.activeBannedSetId = merged.bannedSets[0].id;
+      }
+      const actBan = merged.bannedSets.find(b => b.id === merged.activeBannedSetId);
+      if (actBan) merged.prefs.bannedWords = actBan.words;
+      if (merged.prefs.mustKeepFields === '生日, 外貌, 姓名/昵称') {
+        merged.prefs.mustKeepFields = '生日, 小名';
       }
       if (!Array.isArray(merged.customApis)) merged.customApis = [];
       if (!Array.isArray(merged.customTemplates)) merged.customTemplates = [];
@@ -896,12 +940,21 @@ Protagonist_Position:
     return null;
   }
 
+  function formatPersonaLabel(p) {
+    if (!p) return '';
+    return p.title ? `${p.name} [${p.title}]` : p.name;
+  }
+
   function getActiveStatusBanner() {
     const ctx = getSTContext();
     const pu = (ctx && ctx.powerUserSettings) || WIN.power_user || {};
     const userAvatar = WIN.user_avatar || pu.default_persona || '';
     const personas = pu.personas || {};
-    const userName = (ctx && ctx.name1) || (userAvatar && personas[userAvatar]) || '未检测到';
+    const descs = pu.persona_descriptions || {};
+    const baseName = (ctx && ctx.name1) || (userAvatar && personas[userAvatar]) || '未检测到';
+    const curDescObj = userAvatar && descs[userAvatar];
+    const userTitle = (curDescObj && typeof curDescObj === 'object' && curDescObj.title) ? String(curDescObj.title).trim() : '';
+    const userName = userTitle ? `${baseName} [${userTitle}]` : baseName;
     const ch = getCurrentCharacterInfo();
     const charName = (ch && ch.name) || (ctx && ctx.name2) || '未打开角色卡';
     return { userName, charName, userAvatar };
@@ -918,10 +971,12 @@ Protagonist_Position:
       const name = personas[key] || key;
       const d = descs[key] || {};
       const desc = typeof d === 'string' ? d : (d.description || '');
+      const title = (d && typeof d === 'object' && d.title) ? String(d.title).trim() : '';
       const lorebook = (d && typeof d === 'object' && d.lorebook) ? d.lorebook : '';
       list.push({
         key,
         name,
+        title,
         description: desc,
         lorebook,
         isDefault: key === currentAvatar,
@@ -929,6 +984,80 @@ Protagonist_Position:
       });
     }
     return list;
+  }
+
+  async function makeDefaultAvatarPngBlob(labelText) {
+    const canvas = DOC.createElement('canvas');
+    canvas.width = 160;
+    canvas.height = 160;
+    const c = canvas.getContext('2d');
+    const grad = c.createLinearGradient(0, 0, 160, 160);
+    grad.addColorStop(0, '#f4a4c0');
+    grad.addColorStop(1, '#c59bf0');
+    c.fillStyle = grad;
+    c.fillRect(0, 0, 160, 160);
+    c.fillStyle = 'rgba(255,255,255,0.92)';
+    c.font = 'bold 64px sans-serif';
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    const ch = String(labelText || '女').trim().slice(0, 1) || '女';
+    c.fillText(ch, 80, 84);
+    return await new Promise((resolve, reject) => {
+      canvas.toBlob(b => b ? resolve(b) : reject(new Error('生成默认头像失败')), 'image/png');
+    });
+  }
+
+  async function createNewUserPersona({ name, title, description, avatarFile }) {
+    const ctx = getSTContext();
+    const pu = (ctx && ctx.powerUserSettings) || WIN.power_user;
+    if (!pu) throw new Error('未检测到 SillyTavern 人设存储对象');
+    const cleanName = String(name || '').trim();
+    if (!cleanName) throw new Error('请填写新人设名称');
+
+    let headers = {};
+    if (ctx && typeof ctx.getRequestHeaders === 'function') {
+      headers = Object.assign({}, ctx.getRequestHeaders({ omitContentType: true }));
+    } else if (typeof WIN.getRequestHeaders === 'function') {
+      headers = Object.assign({}, WIN.getRequestHeaders({ omitContentType: true }));
+    }
+    delete headers['Content-Type'];
+    delete headers['content-type'];
+
+    const blob = avatarFile ? avatarFile : await makeDefaultAvatarPngBlob(cleanName);
+    const filename = `nnps_user_${Date.now()}.png`;
+    const fd = new FormData();
+    fd.append('avatar', blob, filename);
+    fd.append('overwrite_name', filename);
+
+    const resp = await WIN.fetch('/api/avatars/upload', { method: 'POST', headers, body: fd });
+    if (!resp.ok) {
+      const errTxt = await resp.text().catch(() => '');
+      throw new Error(`当前酒馆接口拒绝新建头像 (${resp.status})，可先在酒馆点新建人设再用「覆盖写回」同步${errTxt ? '：' + errTxt.slice(0, 80) : ''}`);
+    }
+    let avatarKey = filename;
+    try {
+      const data = await resp.json();
+      if (data && data.path) avatarKey = String(data.path).split('/').pop();
+    } catch (_) {}
+
+    if (!pu.personas) pu.personas = {};
+    if (!pu.persona_descriptions) pu.persona_descriptions = {};
+    pu.personas[avatarKey] = cleanName;
+    pu.persona_descriptions[avatarKey] = {
+      description: String(description || ''),
+      position: 0,
+      depth: 2,
+      role: 0,
+      lorebook: '',
+      title: String(title || '').trim()
+    };
+
+    if (typeof WIN.saveSettingsDebounced === 'function') WIN.saveSettingsDebounced();
+    else if (ctx && typeof ctx.saveSettingsDebounced === 'function') ctx.saveSettingsDebounced();
+    if (typeof WIN.getUserAvatars === 'function') {
+      try { await WIN.getUserAvatars(false); } catch (_) {}
+    }
+    return { key: avatarKey, name: cleanName, title: String(title || '').trim() };
   }
 
   function writeBackUserPersona(personaKey, newDesc) {
@@ -1464,6 +1593,10 @@ Protagonist_Position:
     selectedCharModules: ['main'],
     selectedWorldModules: ['core', 'worldview'],
     anchorPersonaKey: '',
+    selectedRefPersonaKeys: [],
+    userRefMode: 'reference', // reference | corresponding | opposite
+    userRefOpen: false,
+    userRefSearch: '',
     optimizeSourceText: '',
     userInputText: '',
     auditSourceText: '',
@@ -1567,11 +1700,10 @@ Protagonist_Position:
       ? '【用户人称锁定】全文指代用户时**必须统一使用 `{{user}}`**，严禁将用户与角色混淆或擅自替用户做决定（防穿皮套铁律）。'
       : `【用户人称锁定】全文指代用户时统一使用「${userPronoun}」，同时严禁将用户与角色混淆或擅自代演用户行为。`;
 
-    const userGender = store.prefs.defaultUserGender || '';
     const charGender = store.prefs.defaultCharGender || '';
     const genderRules = [];
-    if (userGender && uiState.targetType !== 'audit') {
-      genderRules.push(`【{{user}} 默认性别】{{user}} 的默认性别为「${userGender}」（除非用户输入中另有明确说明），称呼、代词与生理/服饰细节请严格保持一致。`);
+    if (uiState.targetType !== 'audit') {
+      genderRules.push('【{{user}} 性别永久锁定】{{user}} 固定为**女性**（代词「她」），外貌、称呼、互动视角与细节请严格保持女性设定，严禁写成男性或其他性别。');
     }
     if (charGender && (uiState.targetType === 'char' || uiState.targetType === 'custom_char') && !uiState.randomGender.trim()) {
       genderRules.push(`【{{char}} 默认性别】目标角色的默认性别为「${charGender}」（除非用户输入中另有明确说明）。`);
@@ -1741,13 +1873,25 @@ ${placementDirective}`;
       if (uiState.actionMode === 'complete') {
         parts.push(`【任务类型】生成新的 {{user}} 个人人设${batchCount > 1 ? `（一次性输出 ${batchCount} 条不同切面或变体条目）` : ''}`);
       } else if (uiState.actionMode === 'optimize') {
-        parts.push('【任务类型】优化现有 {{user}} 人设（保留核心性格与所有红线，提升结构清晰度、细节质感与可玩性）');
+        parts.push('【任务类型】优化现有 {{user}} 人设（提升结构清晰度、细节质感与可玩性）');
       } else {
-        parts.push(`【任务类型】随机盲盒生成${batchCount > 1 ? ` ${batchCount} 份风格各异的` : '一份'}鲜活立体的 {{user}} 个人人设`);
-        const filters = [];
-        if (uiState.randomGender.trim()) filters.push(`性别倾向：${uiState.randomGender.trim()}`);
-        if (uiState.randomEra.trim()) filters.push(`时代/背景：${uiState.randomEra.trim()}`);
-        if (filters.length) parts.push(`【随机筛选条件】${filters.join('；')}`);
+        parts.push(`【任务类型】随机盲盒生成${batchCount > 1 ? ` ${batchCount} 份风格各异的` : '一份'}鲜活立体的女性 {{user}} 个人人设`);
+        if (uiState.randomEra.trim()) parts.push(`【随机筛选条件】时代/背景：${uiState.randomEra.trim()}`);
+      }
+      const refPersonas = uiState.selectedRefPersonaKeys.length
+        ? getUserPersonas().filter(p => uiState.selectedRefPersonaKeys.includes(p.key))
+        : [];
+      const keepStr = String(store.prefs.mustKeepFields || '').trim();
+      if (keepStr && (refPersonas.length || uiState.actionMode === 'optimize')) {
+        parts.push(`【🔒 必须原样保留铁律（绝对禁止篡改）】本次改写、融合或写相反版本时，以下设定项必须**100% 原封不动照搬保留原文内容**，严禁修改数值、改写、删除或重新编造：${keepStr}！（即使要求写相反性格或切换身份，这些锁定项也必须一字不差保留！）`);
+      }
+      if (refPersonas.length) {
+        const refModeDesc = uiState.userRefMode === 'opposite'
+          ? '【参考方式：⚡ 写相反 / 反差镜像】请以下方所选 {{user}} 人设为镜像锚点，把未锁定的性格、处事风格或身份气质写得**明显相反/强烈反差**；但上方「必须原样保留」的设定必须 100% 照搬不改！'
+          : uiState.userRefMode === 'corresponding'
+            ? '【参考方式：🔗 写对应 / 平行版本】请基于下方所选 {{user}} 人设的底色与生活习惯，延展出一份**对应/平行世界观或不同阶段**的新版本，并严格保留所有锁定项。'
+            : '【参考方式：📖 普通参考 / 融合优化】请综合参考下方所选的多份 {{user}} 人设，按用户要求进行融合、改写或优化，并严格保留所有锁定项。';
+        parts.push(refModeDesc + '\n' + refPersonas.map(p => `--- [参考人设: ${formatPersonaLabel(p)}] ---\n${p.description || '（空白）'}`).join('\n\n'));
       }
       if (flavorBlock) parts.push(flavorBlock);
       if (tplContent && !uiState.partialEditScope.trim()) parts.push(`【严格参考以下通用字段骨架（按需填充，切勿照抄占位符）】\n${tplContent}`);
@@ -2259,11 +2403,18 @@ ${placementDirective}`;
     applyThemeVars();
   }
 
+  let modalGuardTimer = null;
   function openModal() {
     if (!overlayEl || !DOC.body.contains(overlayEl)) ensureOverlay();
+    try { if (DOC.activeElement && typeof DOC.activeElement.blur === 'function') DOC.activeElement.blur(); } catch (_) {}
     uiState.isOpen = true;
+    overlayEl.style.pointerEvents = 'none';
     overlayEl.classList.add('open');
     renderModal();
+    clearTimeout(modalGuardTimer);
+    modalGuardTimer = setTimeout(() => {
+      if (overlayEl && uiState.isOpen) overlayEl.style.pointerEvents = '';
+    }, 280);
   }
 
   function closeModal() {
@@ -2447,15 +2598,6 @@ ${placementDirective}`;
             </div>
           ` : ''}
           ${!isAudit ? `
-            <div>
-              <label class="nnps-label">{{user}} 默认性别（自动记住）</label>
-              <select class="nnps-select" id="nnps-user-gender-sel">
-                <option value="女" ${(store.prefs.defaultUserGender ?? '女') === '女' ? 'selected' : ''}>♀ 女性（默认）</option>
-                <option value="男" ${store.prefs.defaultUserGender === '男' ? 'selected' : ''}>♂ 男性</option>
-                <option value="无性别" ${store.prefs.defaultUserGender === '无性别' ? 'selected' : ''}>⚧ 无性别/中性</option>
-                <option value="" ${store.prefs.defaultUserGender === '' ? 'selected' : ''}>不限定</option>
-              </select>
-            </div>
             ${isCharLike ? `
               <div>
                 <label class="nnps-label">{{char}} 默认性别</label>
@@ -2537,18 +2679,31 @@ ${placementDirective}`;
               ${FLAVOR_OPTIONS.map(f => `
                 <button class="nnps-pill ${uiState.selectedFlavors.includes(f.id) ? 'active' : ''}" data-flavor="${f.id}">${escHtml(f.label)}</button>
               `).join('')}
-              <input class="nnps-input" id="nnps-custom-flavor" style="max-width:190px;padding:5px 10px;" placeholder="自填风味，如：强强/追妻" value="${escHtml(uiState.customFlavor)}" />
+              <input class="nnps-input" id="nnps-custom-flavor" style="max-width:190px;padding:5px 10px;" placeholder="自填风味，如：纯爱 / 青梅竹马" value="${escHtml(uiState.customFlavor)}" />
             </div>
           </div>
           <div>
-            <div class="nnps-row" style="justify-content:space-between;margin-bottom:4px;">
-              <label class="nnps-label" style="margin:0;">🚫 全局禁词（逗号或换行分隔，自动记住）</label>
-              <div class="nnps-row">
-                <button class="nnps-btn sm" id="nnps-add-cliche-ban" style="padding:2px 8px;font-size:11px;">+ 常用AI味禁词</button>
-                <button class="nnps-btn sm" id="nnps-clear-ban" style="padding:2px 8px;font-size:11px;">清空</button>
+            <div class="nnps-row" style="justify-content:space-between;margin-bottom:5px;">
+              <label class="nnps-label" style="margin:0;">🚫 全局禁词方案（支持多版本自由切换）</label>
+              <div class="nnps-row" style="gap:5px;">
+                <button class="nnps-btn sm" id="nnps-new-banset" style="padding:2px 8px;font-size:11px;">+ 新建版本</button>
+                <button class="nnps-btn sm" id="nnps-rename-banset" style="padding:2px 8px;font-size:11px;">✏️ 改名</button>
+                ${(() => {
+                  const curB = store.bannedSets.find(b => b.id === store.activeBannedSetId);
+                  return curB && !curB.builtin
+                    ? '<button class="nnps-btn sm danger" id="nnps-del-banset" style="padding:2px 8px;font-size:11px;">删除</button>'
+                    : '<button class="nnps-btn sm" id="nnps-reset-banset" style="padding:2px 8px;font-size:11px;">↩️ 恢复默认</button>';
+                })()}
               </div>
             </div>
-            <input class="nnps-input" id="nnps-banned-words" placeholder="不是……是格式, 破折号, 揉进骨血, 稳稳接住..." value="${escHtml(store.prefs.bannedWords || '')}" />
+            <div class="nnps-row" style="margin-bottom:5px;">
+              <select class="nnps-select" id="nnps-banset-sel" style="flex:1;min-width:140px;padding:5px 8px;font-size:12px;">
+                ${store.bannedSets.map(b => `<option value="${escHtml(b.id)}" ${store.activeBannedSetId === b.id ? 'selected' : ''}>${escHtml(b.name)}</option>`).join('')}
+              </select>
+              <button class="nnps-btn sm" id="nnps-add-cliche-ban" style="padding:4px 8px;font-size:11px;">+ 常用AI味</button>
+              <button class="nnps-btn sm" id="nnps-clear-ban" style="padding:4px 8px;font-size:11px;">清空</button>
+            </div>
+            <input class="nnps-input" id="nnps-banned-words" placeholder="逗号或换行分隔，修改自动保存到当前禁词版本..." value="${escHtml(store.prefs.bannedWords || '')}" />
           </div>
         ` : ''}
       </div>
@@ -2569,19 +2724,55 @@ ${placementDirective}`;
             <label class="nnps-label">选择你的 {{user}} 人设作为锚点（或直接下方粘贴）</label>
             <select class="nnps-select" id="nnps-anchor-persona">
               <option value="">— 手动粘贴或选择已有 {{user}} 人设 —</option>
-              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.anchorPersonaKey === p.key ? 'selected' : ''}>${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.anchorPersonaKey === p.key ? 'selected' : ''}>${escHtml(formatPersonaLabel(p))}（约 ${p.tokens} tok）</option>`).join('')}
             </select>
           </div>
           ${!uiState.anchorPersonaKey ? `<textarea class="nnps-textarea" id="nnps-opt-source" placeholder="粘贴你的 {{user}} 人设...">${escHtml(uiState.optimizeSourceText)}</textarea>` : ''}
         ` : ''}
 
+        ${isUser && personas.length ? `
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:8px;">
+            <div class="nnps-row" style="justify-content:space-between;">
+              <button class="nnps-btn sm" id="nnps-toggle-uref">
+                👤 参考已有 {{user}} 人设（可多选 · 已选 ${uiState.selectedRefPersonaKeys.length} 份）${uiState.userRefOpen ? '▲' : '▼'}
+              </button>
+              ${uiState.selectedRefPersonaKeys.length ? `<button class="nnps-btn sm danger" id="nnps-clear-uref">清空</button>` : ''}
+            </div>
+            ${(uiState.userRefOpen || uiState.selectedRefPersonaKeys.length > 0) ? `
+              <div class="nnps-row">
+                <span class="nnps-muted">参考方式：</span>
+                <button class="nnps-pill ${uiState.userRefMode === 'reference' ? 'active' : ''}" data-urefmode="reference">📖 普通参考/融合</button>
+                <button class="nnps-pill ${uiState.userRefMode === 'corresponding' ? 'active' : ''}" data-urefmode="corresponding">🔗 对应/平行版</button>
+                <button class="nnps-pill ${uiState.userRefMode === 'opposite' ? 'active' : ''}" data-urefmode="opposite">⚡ 写相反/反转</button>
+              </div>
+              <div>
+                <div class="nnps-row" style="justify-content:space-between;margin-bottom:4px;">
+                  <label class="nnps-label" style="margin:0;">🔒 必须原样保留（绝不篡改，如改性格时锁死生日/外貌）</label>
+                </div>
+                <div class="nnps-row" style="margin-bottom:5px;">
+                  ${['生日', '小名', '外貌', '身高/体型', '忌口/雷点'].map(tag => `
+                    <button class="nnps-pill" style="padding:3px 8px;font-size:11px;" data-keepquick="${tag}">+ ${tag}</button>
+                  `).join('')}
+                </div>
+                <input class="nnps-input" id="nnps-must-keep-in" placeholder="逗号分隔，默认：生日, 小名（可自由增删）" value="${escHtml(store.prefs.mustKeepFields || '')}" />
+              </div>
+            ` : ''}
+            ${uiState.userRefOpen ? `
+              <input class="nnps-input" id="nnps-uref-search" style="padding:6px 9px;font-size:12px;" placeholder="🔍 搜索人设名称或 ST 备注..." value="${escHtml(uiState.userRefSearch)}" />
+              <div class="nnps-wb-list" id="nnps-uref-list" style="max-height:150px;">
+                ${renderUserRefItemsHtml(personas)}
+              </div>
+            ` : ''}
+          </div>
+        ` : ''}
+
         ${(uiState.actionMode === 'optimize' && !isWbOnly && uiState.targetType !== 'custom_char' && !isAudit) ? `
           ${isUser && personas.length ? `
             <div>
-              <label class="nnps-label">快速载入已有 {{user}} 人设</label>
+              <label class="nnps-label">或快速载入单份 {{user}} 原文到下方编辑框</label>
               <select class="nnps-select" id="nnps-load-user-sel">
                 <option value="">— 选择一个 {{user}} 填入下方 —</option>
-                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(formatPersonaLabel(p))}（约 ${p.tokens} tok）</option>`).join('')}
               </select>
             </div>
           ` : ''}
@@ -2611,7 +2802,7 @@ ${placementDirective}`;
               <label class="nnps-label">快速载入 {{user}} 人设进行排查/瘦身</label>
               <select class="nnps-select" id="nnps-load-audit-user">
                 <option value="">— 选择一个 {{user}} 填入下方 —</option>
-                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(formatPersonaLabel(p))}（约 ${p.tokens} tok）</option>`).join('')}
               </select>
             </div>
           ` : ''}
@@ -2623,10 +2814,12 @@ ${placementDirective}`;
 
         ${(uiState.actionMode === 'random' && !isAudit && !isWbOnly && uiState.targetType !== 'custom_char') ? `
           <div class="nnps-grid-2">
-            <div>
-              <label class="nnps-label">性别倾向（留空=纯盲盒）</label>
-              <input class="nnps-input" id="nnps-rand-gender" placeholder="如：男 / 女 / 无性别" value="${escHtml(uiState.randomGender)}" />
-            </div>
+            ${!isUser ? `
+              <div>
+                <label class="nnps-label">角色性别倾向（留空=纯盲盒）</label>
+                <input class="nnps-input" id="nnps-rand-gender" placeholder="如：男 / 女 / 无性别" value="${escHtml(uiState.randomGender)}" />
+              </div>
+            ` : ''}
             <div>
               <label class="nnps-label">时代 / 世界观（留空=随机）</label>
               <input class="nnps-input" id="nnps-rand-era" placeholder="如：现代都市 / 西幻 / 校园 / 无限流" value="${escHtml(uiState.randomEra)}" />
@@ -2636,7 +2829,7 @@ ${placementDirective}`;
 
         <div>
           <label class="nnps-label">${isWbOnly ? '对所选世界书条目的调整/衍生要求' : isAudit ? '补充排查重点（选填）' : uiState.targetType === 'custom_char' ? '想定制的 Char 脑洞 / 职业 / 关系补充（选填）' : '关键词 / 灵感段落 / 优化要求'}</label>
-          <textarea class="nnps-textarea" id="nnps-user-input" placeholder="${isWbOnly ? '例如：把气氛改得更酸涩一点，或者生成一个立场完全相反的镜像阵营...' : '输入几句灵感、性格关键词、雷点或想补充的方向...'}">${escHtml(uiState.userInputText)}</textarea>
+          <textarea class="nnps-textarea" id="nnps-user-input" placeholder="${isWbOnly ? '例如：把互动氛围改得更纯爱甜宠一点，或者生成一个立场相反的镜像阵营...' : '输入几句灵感、性格关键词、雷点或想补充的方向...'}">${escHtml(uiState.userInputText)}</textarea>
         </div>
 
         <!-- 世界书选择器（独立世界书模式下默认展开，且支持点👁️预览条目正文） -->
@@ -2697,7 +2890,7 @@ ${placementDirective}`;
                 </div>
                 <div>
                   <label class="nnps-label">标签（逗号分隔）</label>
-                  <input class="nnps-input" id="nnps-meta-tags" placeholder="如：原创, 现代, 酸涩" value="${escHtml(uiState.cardMeta.tags)}" />
+                  <input class="nnps-input" id="nnps-meta-tags" placeholder="如：原创, 现代, 纯爱, 青梅竹马" value="${escHtml(uiState.cardMeta.tags)}" />
                 </div>
               </div>
               <div>
@@ -2925,6 +3118,29 @@ ${placementDirective}`;
     `;
   }
 
+  function renderUserRefItemsHtml(personas) {
+    const kw = String(uiState.userRefSearch || '').trim().toLowerCase();
+    const list = kw
+      ? (personas || []).filter(p => p.name.toLowerCase().includes(kw) || (p.title || '').toLowerCase().includes(kw) || (p.description || '').toLowerCase().includes(kw))
+      : (personas || []);
+    if (!list.length) return '<div class="nnps-muted" style="padding:8px;">没有匹配的 {{user}} 人设</div>';
+    return list.map(p => {
+      const checked = uiState.selectedRefPersonaKeys.includes(p.key);
+      return `
+        <label class="nnps-wb-item ${checked ? 'active' : ''}">
+          <span style="display:flex;align-items:center;gap:6px;min-width:0;flex:1;overflow:hidden;">
+            <input type="checkbox" style="flex-shrink:0;" data-urefchk="${escHtml(p.key)}" ${checked ? 'checked' : ''} />
+            <span class="nnps-wb-item-title">${escHtml(formatPersonaLabel(p))}</span>
+          </span>
+          <span class="nnps-wb-item-right">
+            ${p.isDefault ? '<span class="nnps-badge accent">当前</span>' : ''}
+            <span class="nnps-badge">${p.tokens}t</span>
+          </span>
+        </label>
+      `;
+    }).join('');
+  }
+
   function filterWorldbooksByState(list, searchStr, folderId) {
     const kw = String(searchStr || '').trim().toLowerCase();
     return (list || []).filter(b => {
@@ -3058,11 +3274,11 @@ ${placementDirective}`;
             <span>点击展开查看人设详情</span>
             <button class="nnps-btn sm" id="nnps-refresh-personas">🔄 刷新</button>
           </div>
-          <input class="nnps-input" id="nnps-persona-search" placeholder="🔍 搜索 {{user}} 人设名称或内容..." value="${escHtml(uiState.personaSearch)}" />
+          <input class="nnps-input" id="nnps-persona-search" placeholder="🔍 搜索 {{user}} 人设名称、ST 备注或内容..." value="${escHtml(uiState.personaSearch)}" />
           <div id="nnps-persona-list-wrap" style="display:flex;flex-direction:column;gap:8px;">
           ${(() => {
             const pkw = uiState.personaSearch.trim().toLowerCase();
-            const shown = pkw ? personas.filter(p => p.name.toLowerCase().includes(pkw) || (p.description || '').toLowerCase().includes(pkw)) : personas;
+            const shown = pkw ? personas.filter(p => p.name.toLowerCase().includes(pkw) || (p.title || '').toLowerCase().includes(pkw) || (p.description || '').toLowerCase().includes(pkw)) : personas;
             if (!shown.length) return '<div class="nnps-muted">未找到匹配的 {{user}} 人设。</div>';
             return shown.map(p => {
             const expanded = uiState.expandedPersonaKey === p.key;
@@ -3071,8 +3287,9 @@ ${placementDirective}`;
               <div class="nnps-persona-item">
                 <div class="nnps-persona-head" data-expandp="${escHtml(p.key)}">
                   <div style="min-width:0;flex:1;">
-                    <div style="font-weight:700;font-size:13.5px;">
-                      ${escHtml(p.name)}
+                    <div style="font-weight:700;font-size:13.5px;display:flex;flex-wrap:wrap;align-items:center;gap:5px;">
+                      <span>${escHtml(p.name)}</span>
+                      ${p.title ? `<span class="nnps-badge" style="background:rgba(130,170,255,0.18);color:var(--nnps-text);">📝 ${escHtml(p.title)}</span>` : ''}
                       ${p.isDefault ? '<span class="nnps-badge accent">当前使用</span>' : ''}
                       <span class="nnps-badge">约 ${p.tokens} tok</span>
                     </div>
@@ -3112,14 +3329,14 @@ ${placementDirective}`;
             <label class="nnps-label">基准人设 A（红色为 A 独有）</label>
             <select class="nnps-select" id="nnps-diff-a">
               <option value="">— 请选择人设 A —</option>
-              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyA === p.key ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyA === p.key ? 'selected' : ''}>${escHtml(formatPersonaLabel(p))}</option>`).join('')}
             </select>
           </div>
           <div>
             <label class="nnps-label">对比人设 B（绿色为 B 新增）</label>
             <select class="nnps-select" id="nnps-diff-b">
               <option value="">— 请选择人设 B —</option>
-              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyB === p.key ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyB === p.key ? 'selected' : ''}>${escHtml(formatPersonaLabel(p))}</option>`).join('')}
             </select>
           </div>
         </div>
@@ -3406,44 +3623,89 @@ ${placementDirective}`;
   function openWriteUserPersonaDialog() {
     if (!uiState.outputText.trim()) return showToast('当前还没有可写回的人设内容', 'error');
     const personas = getUserPersonas();
-    if (!personas.length) return showToast('未读取到 SillyTavern 的 {{user}} 人设列表', 'error');
 
     const mask = DOC.createElement('div');
     mask.className = 'nnps-subdialog-mask';
     const defP = personas.find(p => p.isDefault) || personas[0];
-    mask.innerHTML = `
-      <div class="nnps-subdialog">
-        <div class="nnps-card-title">
-          <span>✍️ 一键写回酒馆 {{user}} 人设</span>
-          <button class="nnps-btn sm" id="nnps-wu-close">✕</button>
+    let wuMode = personas.length ? 'overwrite' : 'create';
+    let newName = '';
+    let newTitle = '';
+
+    const renderWu = () => {
+      mask.innerHTML = `
+        <div class="nnps-subdialog">
+          <div class="nnps-card-title">
+            <span>✍️ 写入酒馆 {{user}} 人设</span>
+            <button class="nnps-btn sm" id="nnps-wu-close">✕</button>
+          </div>
+          <div class="nnps-row">
+            ${personas.length ? `<button class="nnps-pill ${wuMode === 'overwrite' ? 'active' : ''}" data-wumode="overwrite">🔄 覆盖已有 {{user}}</button>` : ''}
+            <button class="nnps-pill ${wuMode === 'create' ? 'active' : ''}" data-wumode="create">➕ 直接新建 {{user}}</button>
+          </div>
+          ${wuMode === 'overwrite' ? `
+            <div class="nnps-muted">覆盖前会自动把原人设备份一份存进「历史缓存」，随时可找回，不怕手滑。</div>
+            <div>
+              <label class="nnps-label">选择要覆盖的目标 {{user}} 人设（显示 ST 备注）</label>
+              <select class="nnps-select" id="nnps-wu-sel">
+                ${personas.map(p => `<option value="${escHtml(p.key)}" ${defP && p.key === defP.key ? 'selected' : ''}>${escHtml(formatPersonaLabel(p))}${p.isDefault ? '（当前使用）' : ''} · 约 ${p.tokens} tok</option>`).join('')}
+              </select>
+            </div>
+          ` : `
+            <div class="nnps-muted">将直接调用酒馆头像接口创建一个全新的 {{user}} 人设（不选头像会自动生成淡粉默认小头像）。</div>
+            <div class="nnps-grid-2">
+              <div>
+                <label class="nnps-label">新人设名称（必填）</label>
+                <input class="nnps-input" id="nnps-wu-newname" placeholder="填写 {{user}} 名字" value="${escHtml(newName)}" />
+              </div>
+              <div>
+                <label class="nnps-label">ST 备注 / Title（选填，区分同名）</label>
+                <input class="nnps-input" id="nnps-wu-newtitle" placeholder="例如：校园纯爱版 / 现代版" value="${escHtml(newTitle)}" />
+              </div>
+            </div>
+            <div>
+              <label class="nnps-label">选择头像图片（选填，留空自动生成）</label>
+              <input type="file" id="nnps-wu-newavatar" accept="image/*" class="nnps-input" />
+            </div>
+          `}
+          <div class="nnps-row" style="justify-content:flex-end;">
+            <button class="nnps-btn sm" id="nnps-wu-cancel">取消</button>
+            <button class="nnps-btn sm primary" id="nnps-wu-ok">${wuMode === 'create' ? '✨ 确认新建' : '确认写回'}</button>
+          </div>
         </div>
-        <div class="nnps-muted">写回前会自动把原人设备份一份存进「历史缓存」，随时可找回，不怕手滑覆盖。</div>
-        <div>
-          <label class="nnps-label">选择要覆盖写回的目标 {{user}} 人设</label>
-          <select class="nnps-select" id="nnps-wu-sel">
-            ${personas.map(p => `<option value="${escHtml(p.key)}" ${p.key === defP.key ? 'selected' : ''}>${escHtml(p.name)}${p.isDefault ? '（当前使用）' : ''} · 约 ${p.tokens} tok</option>`).join('')}
-          </select>
-        </div>
-        <div class="nnps-row" style="justify-content:flex-end;">
-          <button class="nnps-btn sm" id="nnps-wu-cancel">取消</button>
-          <button class="nnps-btn sm primary" id="nnps-wu-ok">确认写回</button>
-        </div>
-      </div>
-    `;
-    mask.querySelector('#nnps-wu-close').onclick = () => mask.remove();
-    mask.querySelector('#nnps-wu-cancel').onclick = () => mask.remove();
-    mask.querySelector('#nnps-wu-ok').onclick = () => {
-      try {
-        const key = mask.querySelector('#nnps-wu-sel').value;
-        const pName = writeBackUserPersona(key, uiState.outputText);
-        showToast(`已写回「${pName}」，原内容已自动备份至历史`, 'success');
-        mask.remove();
-        renderModal();
-      } catch (err) {
-        showToast(err.message || '写回失败', 'error');
-      }
+      `;
+      mask.querySelector('#nnps-wu-close').onclick = () => mask.remove();
+      mask.querySelector('#nnps-wu-cancel').onclick = () => mask.remove();
+      mask.querySelectorAll('[data-wumode]').forEach(btn => {
+        btn.onclick = () => { wuMode = btn.getAttribute('data-wumode'); renderWu(); };
+      });
+      const nIn = mask.querySelector('#nnps-wu-newname');
+      if (nIn) nIn.oninput = () => { newName = nIn.value; };
+      const tIn = mask.querySelector('#nnps-wu-newtitle');
+      if (tIn) tIn.oninput = () => { newTitle = tIn.value; };
+      mask.querySelector('#nnps-wu-ok').onclick = async () => {
+        const okBtn = mask.querySelector('#nnps-wu-ok');
+        try {
+          if (wuMode === 'create') {
+            okBtn.disabled = true; okBtn.textContent = '创建中...';
+            const fEl = mask.querySelector('#nnps-wu-newavatar');
+            const avatarFile = fEl && fEl.files && fEl.files[0] ? fEl.files[0] : null;
+            const created = await createNewUserPersona({ name: newName, title: newTitle, description: uiState.outputText, avatarFile });
+            showToast(`已新建 {{user}} 人设「${created.title ? created.name + ' [' + created.title + ']' : created.name}」！`, 'success');
+          } else {
+            const key = mask.querySelector('#nnps-wu-sel').value;
+            const pName = writeBackUserPersona(key, uiState.outputText);
+            showToast(`已写回「${pName}」，原内容已自动备份至历史`, 'success');
+          }
+          mask.remove();
+          renderModal();
+        } catch (err) {
+          okBtn.disabled = false; okBtn.textContent = wuMode === 'create' ? '✨ 确认新建' : '确认写回';
+          showToast(err.message || '操作失败', 'error');
+        }
+      };
     };
     overlayEl.appendChild(mask);
+    renderWu();
   }
 
   async function openWriteWorldbookDialog(customItems) {
@@ -3756,7 +4018,7 @@ ${placementDirective}`;
     const sys = [
       '你是一位擅长高质感互动开场白的资深叙事作者。',
       gPovRule,
-      store.prefs.defaultUserGender ? `【{{user}} 默认性别】{{user}} 为「${store.prefs.defaultUserGender}」，代词与称呼请保持一致。` : '',
+      '【{{user}} 性别锁定】{{user}} 固定为女性，称呼与相关细节请保持女性设定。',
       (store.prefs.userBoundary || 'no_bond') === 'no_bond'
         ? '【无羁绊/严禁预设】角色此前不认识 {{user}}，开场白禁止预设 {{user}} 的性格、身份、外貌或过往。'
         : store.prefs.userBoundary === 'with_bond'
@@ -4073,7 +4335,45 @@ ${placementDirective}`;
     bindVal('#nnps-batch-sel', v => { store.prefs.batchCount = Number(v) || 1; saveStore(); renderModal(); });
     bindVal('#nnps-charref-sel', v => { store.prefs.charRefMode = v; saveStore(); });
     bindVal('#nnps-boundary-sel', v => { store.prefs.userBoundary = v; saveStore(); });
-    bindVal('#nnps-user-gender-sel', v => { store.prefs.defaultUserGender = v; saveStore(); });
+    const toggleUref = modal.querySelector('#nnps-toggle-uref');
+    if (toggleUref) toggleUref.onclick = () => { uiState.userRefOpen = !uiState.userRefOpen; renderModal(); };
+    const clearUref = modal.querySelector('#nnps-clear-uref');
+    if (clearUref) clearUref.onclick = () => { uiState.selectedRefPersonaKeys = []; renderModal(); };
+    modal.querySelectorAll('[data-urefmode]').forEach(btn => {
+      btn.onclick = () => { uiState.userRefMode = btn.getAttribute('data-urefmode'); renderModal(); };
+    });
+    bindIn('#nnps-must-keep-in', v => { store.prefs.mustKeepFields = v; saveStore(); });
+    modal.querySelectorAll('[data-keepquick]').forEach(btn => {
+      btn.onclick = () => {
+        const tag = btn.getAttribute('data-keepquick');
+        const cur = String(store.prefs.mustKeepFields || '').split(/[,，\n]/).map(s => s.trim()).filter(Boolean);
+        if (!cur.includes(tag)) cur.push(tag);
+        store.prefs.mustKeepFields = cur.join(', ');
+        saveStore();
+        renderModal();
+      };
+    });
+    const bindUrefChecks = () => {
+      modal.querySelectorAll('[data-urefchk]').forEach(chk => {
+        chk.onchange = () => {
+          const k = chk.getAttribute('data-urefchk');
+          const idx = uiState.selectedRefPersonaKeys.indexOf(k);
+          if (chk.checked && idx < 0) uiState.selectedRefPersonaKeys.push(k);
+          else if (!chk.checked && idx >= 0) uiState.selectedRefPersonaKeys.splice(idx, 1);
+          renderModal();
+        };
+      });
+    };
+    bindUrefChecks();
+    const urefSearch = modal.querySelector('#nnps-uref-search');
+    if (urefSearch) urefSearch.oninput = () => {
+      uiState.userRefSearch = urefSearch.value;
+      const listEl = modal.querySelector('#nnps-uref-list');
+      if (listEl) {
+        listEl.innerHTML = renderUserRefItemsHtml(getUserPersonas());
+        bindUrefChecks();
+      }
+    };
     bindVal('#nnps-char-gender-sel', v => { store.prefs.defaultCharGender = v; saveStore(); });
     bindVal('#nnps-wblight-pref-sel', v => { store.prefs.wbLightPref = v; saveStore(); });
     bindVal('#nnps-conquest-sel', v => { store.prefs.conquestDifficulty = v; saveStore(); });
@@ -4092,7 +4392,65 @@ ${placementDirective}`;
     bindVal('#nnps-chardepth-sel', v => { store.prefs.charDepth = v; saveStore(); });
     bindIn('#nnps-target-tokens', v => { store.prefs.targetTokens = v; saveStore(); });
     bindIn('#nnps-custom-flavor', v => { uiState.customFlavor = v; });
-    bindIn('#nnps-banned-words', v => { store.prefs.bannedWords = v; saveStore(); });
+    const syncActiveBanWords = v => {
+      store.prefs.bannedWords = v;
+      const cur = store.bannedSets.find(b => b.id === store.activeBannedSetId);
+      if (cur) cur.words = v;
+      saveStore();
+    };
+    bindIn('#nnps-banned-words', v => syncActiveBanWords(v));
+    bindVal('#nnps-banset-sel', id => {
+      store.activeBannedSetId = id;
+      const cur = store.bannedSets.find(b => b.id === id);
+      store.prefs.bannedWords = cur ? cur.words : '';
+      saveStore();
+      renderModal();
+    });
+    const newBanBtn = modal.querySelector('#nnps-new-banset');
+    if (newBanBtn) newBanBtn.onclick = () => {
+      const name = (WIN.prompt('给新禁词版本起个名字：', `自定义禁词 ${store.bannedSets.length + 1}`) || '').trim();
+      if (!name) return;
+      const id = 'ban_' + Date.now();
+      store.bannedSets.push({ id, name, builtin: false, words: store.prefs.bannedWords || '' });
+      store.activeBannedSetId = id;
+      saveStore();
+      showToast(`已新建禁词版本「${name}」`, 'success');
+      renderModal();
+    };
+    const renameBanBtn = modal.querySelector('#nnps-rename-banset');
+    if (renameBanBtn) renameBanBtn.onclick = () => {
+      const cur = store.bannedSets.find(b => b.id === store.activeBannedSetId);
+      if (!cur) return;
+      const name = (WIN.prompt('修改当前禁词版本名称：', cur.name) || '').trim();
+      if (!name) return;
+      cur.name = name;
+      saveStore();
+      renderModal();
+    };
+    const delBanBtn = modal.querySelector('#nnps-del-banset');
+    if (delBanBtn) delBanBtn.onclick = () => {
+      const cur = store.bannedSets.find(b => b.id === store.activeBannedSetId);
+      if (!cur || cur.builtin) return;
+      store.bannedSets = store.bannedSets.filter(b => b.id !== cur.id);
+      store.activeBannedSetId = store.bannedSets[0]?.id || 'ban_default';
+      store.prefs.bannedWords = store.bannedSets[0]?.words || '';
+      saveStore();
+      showToast('已删除该禁词版本');
+      renderModal();
+    };
+    const resetBanBtn = modal.querySelector('#nnps-reset-banset');
+    if (resetBanBtn) resetBanBtn.onclick = () => {
+      const cur = store.bannedSets.find(b => b.id === store.activeBannedSetId);
+      const def = DEFAULT_BANNED_SETS.find(b => b.id === store.activeBannedSetId);
+      if (cur && def) {
+        cur.words = def.words;
+        cur.name = def.name;
+        store.prefs.bannedWords = def.words;
+        saveStore();
+        showToast('已恢复该版本默认禁词', 'success');
+        renderModal();
+      }
+    };
     bindIn('#nnps-partial-scope', v => { uiState.partialEditScope = v; });
     bindIn('#nnps-opt-source', v => { uiState.optimizeSourceText = v; });
     bindIn('#nnps-audit-source', v => { uiState.auditSourceText = v; });
@@ -4103,12 +4461,11 @@ ${placementDirective}`;
     const banPresetBtn = modal.querySelector('#nnps-add-cliche-ban');
     if (banPresetBtn) banPresetBtn.onclick = () => {
       const cur = parseBannedWords(store.prefs.bannedWords);
-      store.prefs.bannedWords = Array.from(new Set([...cur, ...DEFAULT_BANNED_PRESET])).join(', ');
-      saveStore();
+      syncActiveBanWords(Array.from(new Set([...cur, ...DEFAULT_BANNED_PRESET])).join(', '));
       renderModal();
     };
     const clearBanBtn = modal.querySelector('#nnps-clear-ban');
-    if (clearBanBtn) clearBanBtn.onclick = () => { store.prefs.bannedWords = ''; saveStore(); renderModal(); };
+    if (clearBanBtn) clearBanBtn.onclick = () => { syncActiveBanWords(''); renderModal(); };
 
     modal.querySelectorAll('[data-charmod]').forEach(btn => {
       btn.onclick = () => {
@@ -4886,7 +5243,7 @@ ${placementDirective}`;
     WIN.addEventListener('mouseup', onUp);
     fabEl.addEventListener('touchstart', e => { const t = e.touches[0]; if (t) onDown(t.clientX, t.clientY); }, { passive: true });
     fabEl.addEventListener('touchmove', e => { const t = e.touches[0]; if (t) onMove(t.clientX, t.clientY); }, { passive: true });
-    fabEl.addEventListener('touchend', onUp);
+    fabEl.addEventListener('touchend', e => { e.preventDefault(); e.stopPropagation(); onUp(); }, { passive: false });
   }
 
   function syncFabVisibility() { if (fabEl) fabEl.style.display = store.showFab ? 'flex' : 'none'; }
