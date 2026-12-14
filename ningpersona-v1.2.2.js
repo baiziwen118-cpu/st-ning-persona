@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.2.1';
+  const VERSION = '1.2.2';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -1673,21 +1673,25 @@ CONTENT:
 
       .nnps-body {
         flex: 1;
+        min-height: 0;
         min-width: 0;
         overflow-x: hidden;
         overflow-y: auto;
         -webkit-overflow-scrolling: touch;
-        padding: 10px 12px 28px;
-        display: flex;
-        flex-direction: column;
-        gap: 12px;
+        padding: 10px 12px 32px;
+        display: block;
+      }
+      .nnps-body > * + * {
+        margin-top: 12px;
       }
 
       .nnps-card {
         width: 100%;
         max-width: 100%;
         min-width: 0;
-        overflow: hidden;
+        flex-shrink: 0;
+        overflow-x: hidden;
+        overflow-y: visible;
         background: var(--nnps-surface);
         border: 1px solid var(--nnps-border);
         border-radius: 14px;
@@ -1755,7 +1759,9 @@ CONTENT:
         font-weight: 600;
         cursor: pointer;
         transition: all 0.15s ease;
-        white-space: nowrap;
+        max-width: 100%;
+        white-space: normal;
+        text-align: center;
       }
       .nnps-btn:hover { border-color: var(--nnps-accent); }
       .nnps-btn:disabled { opacity: 0.5; cursor: not-allowed; }
@@ -2305,7 +2311,7 @@ CONTENT:
         <!-- 角色卡元数据 + 一键生成开场白（含多备选） -->
         <div>
           <button class="nnps-btn sm" id="nnps-toggle-meta">
-            🏷️ 角色卡信息 & 开场白生成（角色名/作者/版本/注释/开场白）${uiState.cardMetaOpen ? '▲' : '▼'}
+            🏷️ 角色卡信息 & 开场白生成${uiState.cardMetaOpen ? '▲' : '▼'}
           </button>
           ${uiState.cardMetaOpen ? `
             <div style="margin-top:8px;padding:10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:8px;">
