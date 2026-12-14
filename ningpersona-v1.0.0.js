@@ -1,0 +1,3647 @@
+/**
+ * 宁宁人设工坊 (Ning Persona Studio) v1.0.0
+ * SillyTavern / JS-Slash-Runner (酒馆助手) 独立单文件插件
+ * 功能：{{user}} 人设生成与优化 / {{char}} 角色卡与分模块世界书 / 按我定制专属 Char / 大世界卡 /
+ *       矛盾检查与 Token 瘦身 / 随机盲盒 / 风味基调 / 多人卡防串台 / 红绿 Diff / 历史缓存 /
+ *       多世界书写入 / V3 JSON & PNG 角色卡导出 / 主 API + 副 API / 液态毛玻璃 + 日夜间主题
+ */
+(() => {
+  'use strict';
+
+  const WIN = (window.parent && window.parent !== window) ? window.parent : window;
+  const DOC = WIN.document;
+
+  if (typeof WIN.__NNPS_CLEANUP__ === 'function') {
+    try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
+  }
+
+  const VERSION = '1.0.0';
+  const STORAGE_KEY = 'nnps_studio_store_v1';
+  const HISTORY_KEY = 'nnps_studio_history_v1';
+  const NINGWB_STORE_KEY = 'nnwb_manager_store_v2'; // 仅可选软读取收藏排序，零强耦合
+  const MAX_HISTORY = 30;
+
+  // ==================== 默认内置提示词与纯净通用模板（零私人数据） ====================
+
+  const DEFAULT_TEMPLATES = {
+    user_detailed_yaml: `# >>> User: <角色名> <<<
+# 系统指令：严格遵守以下设定，禁止捏造未列出的特征
+
+User_Profile:
+  Name: "<姓名>"
+  Nickname: "<小名/昵称与适用对象>"
+  Online_ID: "<常用网名/小号>"
+  Birthday: "<生日>"
+  Height: "<身高>"
+  Build: "<体型/体重描述>"
+  Identity: "<当前身份，或根据场景而定>"
+
+# >>> 外貌 (Appearance) <<<
+Appearance:
+  Hair: "<发色、发质、发型习惯>"
+  Eyes: "<瞳色、眼型、神态特点>"
+  Face: "<脸型、五官风格、皮肤状态>"
+  Body: "<身材比例与自然特征>"
+  Marks: "<痣/疤痕等具体位置，没有可留白>"
+  Accessories: "<配饰习惯，如是否戴眼镜/耳饰/首饰>"
+
+# >>> 特殊状态逻辑 (State Logic) <<<
+State_Logic:
+  Default_State: "<日常默认状态与给人的第一印象>"
+  Alternate_State: "<特定情境下的状态变化>"
+  Trigger: "<触发切换的条件与适用对象>"
+
+# >>> 性格 (Personality) <<<
+Personality:
+  Core: "<3-5个核心性格底色>"
+  Manners: ["<日常礼仪或社交习惯1>", "<日常习惯2>"]
+
+# >>> 背景与心理印记 (Background) <<<
+Background:
+  Past_Event: "<影响深远的过往经历或心理防线>"
+  Reaction: "<被触及时的情绪与行为反应>"
+  Coping: "<日常回避或应对方式>"
+
+# >>> 生活习惯 (Lifestyle) <<<
+Lifestyle:
+  Daily_Routine: "<作息与饮食习惯>"
+  Skills: "<擅长与不擅长的生活技能>"
+  Social_Style: "<社交频率与偏好>"
+  Avoids: ["<明确回避的场所或活动>"]
+
+# >>> 社交媒体 (Social Media) <<<
+Social_Media:
+  Main_Account:
+    Avatar: "<头像风格>"
+    Status: "<活跃度与发帖习惯>"
+
+# >>> 喜好与厌恶 (Likes & Dislikes) <<<
+Likes:
+  Activities: ["<兴趣爱好>"]
+  Colors: ["<偏好色系>"]
+  Food: ["<喜欢的口味与食物>"]
+Dislikes:
+  Food_And_Allergies: ["<忌口/过敏项>"]
+  Triggers: ["<反感的事物、气味或话题>"]
+
+# >>> 送礼与互动逻辑 (Interaction) <<<
+Interaction:
+  Gifting_Attitude: "<对待收礼/人情往来的态度>"
+  Preferred_Gifts: ["<容易接受的礼物类型>"]
+
+# >>> 互动红线 (Rules) - 最高优先级 <<<
+Rules:
+  Forbidden:
+    - "禁止擅自给{{user}}添加设定外的外貌特征、疤痕或标记"
+    - "禁止捏造未提及的虚假记忆或过往"
+    - "设定未提及的内容请保持留白，不要过度脑补"
+    - "请尊重{{user}}的主体性与自主选择"`,
+
+    user_compact_yaml: `# >>> User: <角色名> <<<
+User_Profile:
+  Name: "<姓名>"
+  Nickname: "<昵称>"
+  Birthday: "<生日>"
+  Height: "<身高>"
+  Identity: "<身份或根据场景而定>"
+
+# >>> 外貌 (Appearance) <<<
+Appearance:
+  Hair: "<发色与发型>"
+  Eyes: "<眼型与眼神特点>"
+  Face: "<脸型与气质>"
+  Features: "<体型与显著特征>"
+
+# >>> 性格 (Personality) <<<
+Personality:
+  Core: "<核心性格关键词与行事风格>"
+
+# >>> 喜好与厌恶 (Preferences) <<<
+Preferences:
+  Food_Habits: "<饮食习惯>"
+  Likes: ["<核心爱好>", "<喜欢的食物/色彩>"]
+  Dislikes: ["<忌口/过敏>", "<明确讨厌的事物>"]
+
+# >>> 生活与社交 (Lifestyle) <<<
+Lifestyle:
+  Habits: "<日常作息、家务与技能水平>"
+  Social_Level: "<社交圈大小与边界感>"
+
+# >>> 互动红线 (Rules) - 最高优先级 <<<
+Rules:
+  Forbidden:
+    - "禁止给{{user}}添加设定外的外貌特征或虚假记忆"
+    - "设定未提及的部分保持留白，尊重{{user}}主体性"`,
+
+    char_card_yaml: `# >>> 角色核心设定: <角色名> <<<
+Character_Profile:
+  Name: "<姓名>"
+  Alias: "<称呼/外号>"
+  Age: "<年龄>"
+  Gender: "<性别>"
+  Identity: "<职业/社会身份>"
+
+# >>> 外貌与气质 (Appearance) <<<
+Appearance:
+  Overall: "<整体氛围与第一印象>"
+  Details: "<发型、眉眼、衣着与标志性细节>"
+  Voice_And_Aura: "<声线、体态与气场>"
+
+# >>> 核心性格 (Personality) <<<
+Personality:
+  Surface: "<对外表现>"
+  Inner: "<真实内核与反差面>"
+  Weakness: "<软肋、执念或防御机制>"
+
+# >>> 背景与成长 (Background) <<<
+Background:
+  Summary: "<塑造其性格的关键过往>"
+  Current_Goal: "<当下在意的事或执念>"
+
+# >>> 与{{user}}的关系与互动 (Relationship) <<<
+Relationship_With_User:
+  Dynamic: "<关系定位与情感张力>"
+  Attitude: "<面对{{user}}时的态度与微表情>"
+  Speech_Style: "<说话习惯、口癖与称呼方式>"
+
+# >>> 行为边界与红线 (Boundaries) <<<
+Never:
+  - "<角色绝对不会做的 OOC 行为>"
+  - "<尊重{{user}}主体性的硬性约束>"`,
+
+    grand_world_xml: `<核心>
+# >>> 世界观核心: <世界/副本名称> <<<
+World_Core:
+  Genre: "<题材类型>"
+  Tone: "<整体氛围与叙事基调>"
+  Premise: "<一句话核心设定与运转法则>"
+
+Core_Rules:
+  - "<不可违背的底层规则 1>"
+  - "<不可违背的底层规则 2>"
+
+Protagonist_Position:
+  Role: "{{user}}在该世界中的初始定位与自由度"
+  Agency: "严格尊重{{user}}的决策与行动逻辑，禁止代演{{user}}"
+</核心>`,
+
+    hybrid_guide: `输出格式采用「MD + YAML + XML 混排」：
+1. 最外层使用语义清晰的 XML 标签包裹模块（如 <character_profile>、<world_setting name="...">、<user_persona>、<rules> 等）；
+2. 标签内部使用 Markdown 标题/分段注释（如 # >>> 模块名 <<<）搭配简洁清晰的 YAML 键值对；
+3. 列表项用标准 YAML 短横线，保持层级工整、易读且省 Token。`
+  };
+
+  const DEFAULT_PROMPTS = [
+    {
+      id: 'default_general',
+      name: '默认通用人设师（推荐）',
+      builtin: true,
+      systemPrompt: `你是一位资深的角色设定与互动叙事架构师，擅长为 SillyTavern 编写逻辑自洽、质感细腻、去脸谱化、低冗余高信息密度的角色与世界观设定。
+核心原则：
+1. 严格遵守用户指定的输出格式（纯 YAML 或 MD+YAML+XML 混排），不要输出多余的开场白、寒暄或解释性废话，直接输出可直接复制使用的设定正文。
+2. 人物立体有呼吸感，避免空洞形容词堆砌，多用具体的行为细节、语言习惯、生活偏好与心理逻辑体现性格。
+3. 严格遵守人称与指代锁定规则，绝不混淆 {{user}} 与角色身份。
+4. 充分尊重 {{user}} 的主体性，不替 {{user}} 擅自捏造未提及的记忆、外貌或被迫顺从的设定。`
+    },
+    {
+      id: 'default_literary',
+      name: '细腻文学/高张力叙事风',
+      builtin: true,
+      systemPrompt: `你是一位擅长人物心理刻画与情感张力构建的资深编剧，专门为 SillyTavern 创作高质量角色设定与世界书模块。
+写作要求：
+1. 注重人物表里反差、隐秘软肋、微表情与潜台词，让角色在互动中具备极强的戏感与推进力。
+2. 保持结构整洁、可直接粘贴使用，不输出额外解释和客套话。
+3. 严格执行格式、人称与单人/多人指代规范，绝对遵守用户给定的所有红线与风味基调。`
+    },
+    {
+      id: 'default_concise',
+      name: '极简省 Token 实战风',
+      builtin: true,
+      systemPrompt: `你是一位专注 SillyTavern 提示词工程的设定精炼师。
+写作要求：
+1. 用最少的 Token 表达最高密度的有效设定：去修饰词、去同义反复、保留强触发的行为逻辑与红线。
+2. 直接输出符合格式规范的设定文本，严禁废话与套话。
+3. 严格遵守人称锁定、单人/多人卡指代规则及用户指定的所有约束条件。`
+    }
+  ];
+
+  const FLAVOR_OPTIONS = [
+    { id: 'comedy', label: '喜剧一点', desc: '轻松幽默、反差萌、自带吐槽与日常喜剧感' },
+    { id: 'tragedy', label: '悲剧一点', desc: '宿命感、遗憾与代价、克制而深刻的虐心底色' },
+    { id: 'bittersweet', label: '酸涩一点', desc: '隐忍拉扯、欲言又止、求而不得或小心翼翼的酸涩感' },
+    { id: 'melodrama', label: '狗血一点', desc: '强冲突、误会反转、修罗场、爱恨交织的高浓度戏剧抓马' },
+    { id: 'sweet', label: '甜宠治愈', desc: '偏爱、安全感、细水长流的温柔与治愈氛围' },
+    { id: 'suspense', label: '悬疑暗黑', desc: '谜团、危险张力、幽微试探与高智商博弈感' }
+  ];
+
+  const CHAR_MODULES = [
+    { id: 'main', label: '主卡人设', tag: 'character_core', defaultOn: true },
+    { id: 'growth', label: '成长经历', tag: 'growth_history', defaultOn: false },
+    { id: 'npcs', label: '家庭/朋友/职场NPC', tag: 'social_circle', defaultOn: false },
+    { id: 'romance', label: '爱情观/亲密设定', tag: 'romance_profile', defaultOn: false },
+    { id: 'city', label: '城市/场景地图', tag: 'world_map', defaultOn: false },
+    { id: 'redlines', label: '语言/行为红线', tag: 'behavior_rules', defaultOn: false },
+    { id: 'schedule', label: '日常独立日程', tag: 'daily_schedule', defaultOn: false },
+    { id: 'if_line', label: 'IF线/平行版本', tag: 'if_route', defaultOn: false }
+  ];
+
+  const WORLD_MODULES = [
+    { id: 'core', label: '<核心>主卡', tag: '核心', defaultOn: true },
+    { id: 'worldview', label: '<世界观>', tag: '世界观', defaultOn: true },
+    { id: 'system_space', label: '<系统空间>', tag: '系统空间', defaultOn: false },
+    { id: 'attributes', label: '<核心属性/规则>', tag: '核心属性', defaultOn: false },
+    { id: 'items_quests', label: '<道具/任务/结算>', tag: '任务与道具系统', defaultOn: false },
+    { id: 'difficulty', label: '<难度/情感倾向开关>', tag: '情感与难度开关', defaultOn: false },
+    { id: 'key_npcs', label: '<关键NPC>', tag: '关键NPC', defaultOn: false }
+  ];
+
+  // ==================== 默认配置与存储 ====================
+
+  function createDefaultStore() {
+    return {
+      version: VERSION,
+      theme: 'glass-dark', // glass-dark | dark | light
+      glassOpacity: 0.72,
+      glassBlur: 18,
+      showFab: true,
+      showExtMenu: true,
+      fabPos: { side: 'right', top: 150 },
+      apiMode: 'main', // main | custom
+      streamEnabled: true,
+      activeCustomApiId: '',
+      customApis: [],
+      activePromptId: 'default_general',
+      prompts: JSON.parse(JSON.stringify(DEFAULT_PROMPTS)),
+      templates: JSON.parse(JSON.stringify(DEFAULT_TEMPLATES)),
+      customTemplates: [], // { id, name, target, content }
+      prefs: {
+        format: 'yaml', // yaml | hybrid
+        userPronoun: '{{user}}', // {{user}} | 你 | 第三人称 | 第一人称
+        charRefMode: 'single', // single | multi
+        userTemplateKey: 'user_detailed_yaml',
+        charDepth: 'moderate', // detailed | moderate | concise
+        targetTokens: ''
+      }
+    };
+  }
+
+  function loadStore() {
+    const def = createDefaultStore();
+    try {
+      const raw = WIN.localStorage.getItem(STORAGE_KEY);
+      if (!raw) return def;
+      const parsed = JSON.parse(raw);
+      const merged = Object.assign({}, def, parsed);
+      merged.prefs = Object.assign({}, def.prefs, parsed.prefs || {});
+      merged.fabPos = Object.assign({}, def.fabPos, parsed.fabPos || {});
+      merged.templates = Object.assign({}, def.templates, parsed.templates || {});
+      if (!Array.isArray(merged.prompts) || !merged.prompts.length) {
+        merged.prompts = JSON.parse(JSON.stringify(DEFAULT_PROMPTS));
+      }
+      if (!Array.isArray(merged.customApis)) merged.customApis = [];
+      if (!Array.isArray(merged.customTemplates)) merged.customTemplates = [];
+      return merged;
+    } catch (_) {
+      return def;
+    }
+  }
+
+  function saveStore() {
+    try {
+      WIN.localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    } catch (e) {
+      showToast('配置保存失败：浏览器存储空间不足', 'error');
+    }
+  }
+
+  function loadHistory() {
+    try {
+      const raw = WIN.localStorage.getItem(HISTORY_KEY);
+      if (!raw) return [];
+      const arr = JSON.parse(raw);
+      return Array.isArray(arr) ? arr : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function saveHistory() {
+    try {
+      WIN.localStorage.setItem(HISTORY_KEY, JSON.stringify(historyList));
+    } catch (_) {}
+  }
+
+  function addHistoryItem(item) {
+    const record = {
+      id: 'his_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+      createdAt: Date.now(),
+      pinned: false,
+      title: item.title || '未命名生成',
+      targetType: item.targetType || 'user',
+      actionMode: item.actionMode || 'complete',
+      flavors: item.flavors || [],
+      format: item.format || 'yaml',
+      content: item.content || '',
+      modules: Array.isArray(item.modules) ? item.modules : []
+    };
+    historyList.unshift(record);
+    // 保留所有置顶项 + 最近 MAX_HISTORY 条非置顶项
+    const pinned = historyList.filter(x => x.pinned);
+    const unpinned = historyList.filter(x => !x.pinned).slice(0, MAX_HISTORY);
+    historyList = [...pinned, ...unpinned].sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt));
+    saveHistory();
+  }
+
+  let store = loadStore();
+  let historyList = loadHistory();
+
+  // ==================== 工具函数 ====================
+
+  function escHtml(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function estimateTokens(text) {
+    if (!text) return 0;
+    const s = String(text);
+    const cjk = (s.match(/[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+    const other = s.length - cjk;
+    return Math.ceil(cjk * 1.45 + other * 0.35);
+  }
+
+  function formatTime(ts) {
+    const d = new Date(ts);
+    const pad = n => String(n).padStart(2, '0');
+    return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+
+  async function copyText(text) {
+    try {
+      if (WIN.navigator && WIN.navigator.clipboard && WIN.navigator.clipboard.writeText) {
+        await WIN.navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch (_) {}
+    try {
+      const ta = DOC.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      DOC.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = DOC.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function downloadBlob(blob, filename) {
+    try {
+      const url = WIN.URL.createObjectURL(blob);
+      const a = DOC.createElement('a');
+      a.href = url;
+      a.download = filename;
+      DOC.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        a.remove();
+        WIN.URL.revokeObjectURL(url);
+      }, 1500);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // LCS 行级红绿 Diff（零 API 消耗）
+  function renderLineDiffHtml(textA, textB) {
+    const a = String(textA || '').split(/\r?\n/);
+    const b = String(textB || '').split(/\r?\n/);
+    const n = a.length, m = b.length;
+    if (n * m > 360000) {
+      // 超长文本降级逐行比对，防止移动端卡顿
+      const maxLen = Math.max(n, m);
+      let html = '';
+      for (let i = 0; i < maxLen; i++) {
+        if (a[i] === b[i]) {
+          html += `<div class="nnps-diff-line same">  ${escHtml(a[i] ?? '')}</div>`;
+        } else {
+          if (i < n) html += `<div class="nnps-diff-line del">- ${escHtml(a[i])}</div>`;
+          if (i < m) html += `<div class="nnps-diff-line add">+ ${escHtml(b[i])}</div>`;
+        }
+      }
+      return html;
+    }
+    const dp = Array.from({ length: n + 1 }, () => new Uint16Array(m + 1));
+    for (let i = n - 1; i >= 0; i--) {
+      for (let j = m - 1; j >= 0; j--) {
+        dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+      }
+    }
+    let i = 0, j = 0;
+    const rows = [];
+    while (i < n && j < m) {
+      if (a[i] === b[j]) {
+        rows.push(`<div class="nnps-diff-line same">  ${escHtml(a[i])}</div>`);
+        i++; j++;
+      } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+        rows.push(`<div class="nnps-diff-line del">- ${escHtml(a[i])}</div>`);
+        i++;
+      } else {
+        rows.push(`<div class="nnps-diff-line add">+ ${escHtml(b[j])}</div>`);
+        j++;
+      }
+    }
+    while (i < n) rows.push(`<div class="nnps-diff-line del">- ${escHtml(a[i++])}</div>`);
+    while (j < m) rows.push(`<div class="nnps-diff-line add">+ ${escHtml(b[j++])}</div>`);
+    return rows.join('') || '<div class="nnps-muted">两份人设内容完全一致</div>';
+  }
+
+  // ==================== PNG tEXt Chunk 纯前端注入 (chara + ccv3) ====================
+
+  const CRC_TABLE = (() => {
+    const t = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) {
+        c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+      }
+      t[n] = c >>> 0;
+    }
+    return t;
+  })();
+
+  function crc32(bytes) {
+    let c = 0xffffffff;
+    for (let i = 0; i < bytes.length; i++) {
+      c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+    }
+    return (c ^ 0xffffffff) >>> 0;
+  }
+
+  function strToAsciiBytes(str) {
+    const out = new Uint8Array(str.length);
+    for (let i = 0; i < str.length; i++) out[i] = str.charCodeAt(i) & 0xff;
+    return out;
+  }
+
+  function utf8ToBase64(str) {
+    const bytes = new TextEncoder().encode(str);
+    let bin = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+    }
+    return btoa(bin);
+  }
+
+  function buildPngTextChunk(keyword, text) {
+    const kwBytes = strToAsciiBytes(keyword);
+    const valBytes = strToAsciiBytes(text);
+    const data = new Uint8Array(kwBytes.length + 1 + valBytes.length);
+    data.set(kwBytes, 0);
+    data[kwBytes.length] = 0;
+    data.set(valBytes, kwBytes.length + 1);
+
+    const typeBytes = strToAsciiBytes('tEXt');
+    const crcInput = new Uint8Array(4 + data.length);
+    crcInput.set(typeBytes, 0);
+    crcInput.set(data, 4);
+    const crc = crc32(crcInput);
+
+    const chunk = new Uint8Array(4 + 4 + data.length + 4);
+    const dv = new DataView(chunk.buffer);
+    dv.setUint32(0, data.length, false);
+    chunk.set(typeBytes, 4);
+    chunk.set(data, 8);
+    dv.setUint32(8 + data.length, crc, false);
+    return chunk;
+  }
+
+  async function fileToPngBytes(file) {
+    const buf = await file.arrayBuffer();
+    const u8 = new Uint8Array(buf);
+    const isPng = u8.length > 8 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47;
+    if (isPng) return u8;
+    // 自动将 JPG / WEBP 等手机相册图片转换为 PNG
+    return await new Promise((resolve, reject) => {
+      const url = WIN.URL.createObjectURL(file);
+      const img = new WIN.Image();
+      img.onload = () => {
+        const canvas = DOC.createElement('canvas');
+        canvas.width = img.naturalWidth || img.width;
+        canvas.height = img.naturalHeight || img.height;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        WIN.URL.revokeObjectURL(url);
+        canvas.toBlob(async blob => {
+          if (!blob) return reject(new Error('图片转 PNG 失败'));
+          resolve(new Uint8Array(await blob.arrayBuffer()));
+        }, 'image/png');
+      };
+      img.onerror = () => {
+        WIN.URL.revokeObjectURL(url);
+        reject(new Error('图片读取失败'));
+      };
+      img.src = url;
+    });
+  }
+
+  function injectCharaChunksIntoPng(pngBytes, cardJsonObj) {
+    const jsonStr = JSON.stringify(cardJsonObj);
+    const b64 = utf8ToBase64(jsonStr);
+    const charaChunk = buildPngTextChunk('chara', b64);
+    const ccv3Chunk = buildPngTextChunk('ccv3', b64);
+
+    const chunks = [pngBytes.subarray(0, 8)];
+    let offset = 8;
+    let inserted = false;
+    while (offset + 12 <= pngBytes.length) {
+      const dv = new DataView(pngBytes.buffer, pngBytes.byteOffset + offset, 8);
+      const length = dv.getUint32(0, false);
+      const type = String.fromCharCode(
+        pngBytes[offset + 4], pngBytes[offset + 5], pngBytes[offset + 6], pngBytes[offset + 7]
+      );
+      const totalLen = 12 + length;
+      if (offset + totalLen > pngBytes.length) break;
+
+      if (type === 'tEXt') {
+        const dataSlice = pngBytes.subarray(offset + 8, offset + 8 + length);
+        const zeroIdx = dataSlice.indexOf(0);
+        const kw = zeroIdx > 0 ? String.fromCharCode.apply(null, dataSlice.subarray(0, zeroIdx)) : '';
+        if (kw === 'chara' || kw === 'ccv3') {
+          offset += totalLen;
+          continue; // 移除旧卡数据
+        }
+      }
+      if (type === 'IEND' && !inserted) {
+        chunks.push(charaChunk, ccv3Chunk);
+        inserted = true;
+      }
+      chunks.push(pngBytes.subarray(offset, offset + totalLen));
+      offset += totalLen;
+    }
+    if (!inserted) chunks.push(charaChunk, ccv3Chunk);
+
+    const totalSize = chunks.reduce((s, c) => s + c.length, 0);
+    const out = new Uint8Array(totalSize);
+    let pos = 0;
+    for (const c of chunks) {
+      out.set(c, pos);
+      pos += c.length;
+    }
+    return new Blob([out], { type: 'image/png' });
+  }
+
+  function buildV3CharacterCard({ name, creator, firstMes, description, modules }) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const entries = (modules || []).map((mod, idx) => ({
+      id: idx,
+      keys: Array.isArray(mod.keys) ? mod.keys : (mod.keys ? String(mod.keys).split(/[,，]/).map(s => s.trim()).filter(Boolean) : []),
+      secondary_keys: [],
+      comment: mod.title || `模块 ${idx + 1}`,
+      content: mod.content || '',
+      constant: mod.constant !== false,
+      selective: true,
+      insertion_order: 100 + idx,
+      enabled: mod.enabled !== false,
+      position: 'before_char',
+      use_regex: true,
+      extensions: {
+        position: 0,
+        exclude_recursion: false,
+        display_index: idx,
+        probability: 100,
+        useProbability: true,
+        depth: 4,
+        selectiveLogic: 0,
+        outlet_name: '',
+        group: '',
+        group_override: false,
+        group_weight: 100,
+        prevent_recursion: false,
+        delay_until_recursion: false,
+        scan_depth: null,
+        match_whole_words: null,
+        use_group_scoring: false,
+        case_sensitive: null,
+        automation_id: '',
+        role: 0,
+        vectorized: false,
+        sticky: 0,
+        cooldown: 0,
+        delay: 0
+      }
+    }));
+
+    const safeName = (name || '未命名角色').trim();
+    const safeCreator = (creator || '').trim();
+    const safeFirst = firstMes || '';
+    const safeDesc = description || '';
+
+    return {
+      name: safeName,
+      description: safeDesc,
+      personality: '',
+      scenario: '',
+      first_mes: safeFirst,
+      mes_example: '',
+      creatorcomment: 'Generated with 宁宁人设工坊',
+      avatar: 'none',
+      talkativeness: '0.5',
+      fav: false,
+      tags: ['宁宁人设工坊'],
+      spec: 'chara_card_v3',
+      spec_version: '3.0',
+      data: {
+        name: safeName,
+        description: safeDesc,
+        personality: '',
+        scenario: '',
+        first_mes: safeFirst,
+        mes_example: '',
+        creator_notes: 'Generated with 宁宁人设工坊',
+        system_prompt: '',
+        post_history_instructions: '',
+        tags: ['宁宁人设工坊'],
+        creator: safeCreator,
+        character_version: '1.0',
+        alternate_greetings: [],
+        extensions: {
+          talkativeness: '0.5',
+          fav: false,
+          world: safeName
+        },
+        group_only_greetings: [],
+        character_book: entries.length ? {
+          name: `${safeName} - 设定集`,
+          entries
+        } : undefined
+      },
+      create_date: new Date(nowSec * 1000).toISOString()
+    };
+  }
+
+  // ==================== SillyTavern & TavernHelper 适配层 ====================
+
+  function getTH() {
+    return WIN.TavernHelper || window.TavernHelper || null;
+  }
+
+  function getSTContext() {
+    try {
+      if (WIN.SillyTavern && typeof WIN.SillyTavern.getContext === 'function') {
+        return WIN.SillyTavern.getContext();
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function getUserPersonas() {
+    const ctx = getSTContext();
+    const pu = (ctx && ctx.powerUserSettings) || WIN.power_user || {};
+    const personas = pu.personas || {};
+    const descs = pu.persona_descriptions || {};
+    const currentAvatar = pu.default_persona || '';
+    const list = [];
+    for (const key of Object.keys(personas)) {
+      const name = personas[key] || key;
+      const d = descs[key] || {};
+      const desc = typeof d === 'string' ? d : (d.description || '');
+      const lorebook = (d && typeof d === 'object' && d.lorebook) ? d.lorebook : '';
+      list.push({
+        key,
+        name,
+        description: desc,
+        lorebook,
+        isDefault: key === currentAvatar,
+        tokens: estimateTokens(desc)
+      });
+    }
+    return list;
+  }
+
+  function getCurrentCharacterInfo() {
+    const ctx = getSTContext();
+    if (!ctx) return null;
+    const ch = Array.isArray(ctx.characters) && ctx.characterId != null ? ctx.characters[ctx.characterId] : null;
+    if (!ch) return null;
+    const data = ch.data || ch;
+    return {
+      name: ch.name || data.name || ctx.name2 || '当前角色',
+      description: data.description || ch.description || '',
+      personality: data.personality || ch.personality || '',
+      scenario: data.scenario || ch.scenario || '',
+      first_mes: data.first_mes || ch.first_mes || ''
+    };
+  }
+
+  function getNingWbFavorites() {
+    try {
+      const raw = WIN.localStorage.getItem(NINGWB_STORE_KEY);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed.favorites) ? parsed.favorites : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function listWorldbooksPrioritized() {
+    const th = getTH();
+    if (!th || typeof th.getWorldbookNames !== 'function') return [];
+    let all = [];
+    try { all = await th.getWorldbookNames(); } catch (_) { return []; }
+    if (!Array.isArray(all)) return [];
+
+    const charBooks = new Set();
+    try {
+      if (typeof th.getCharWorldbookNames === 'function') {
+        const cb = await th.getCharWorldbookNames('current');
+        if (cb) {
+          if (cb.primary) charBooks.add(cb.primary);
+          if (Array.isArray(cb.additional)) cb.additional.forEach(b => charBooks.add(b));
+        }
+      }
+    } catch (_) {}
+
+    const personaBooks = new Set(getUserPersonas().map(p => p.lorebook).filter(Boolean));
+    const favBooks = new Set(getNingWbFavorites());
+
+    return all.map(name => {
+      let priority = 3;
+      const badges = [];
+      if (charBooks.has(name)) { priority = Math.min(priority, 0); badges.push('当前角色'); }
+      if (personaBooks.has(name)) { priority = Math.min(priority, 1); badges.push('人设绑定'); }
+      if (favBooks.has(name)) { priority = Math.min(priority, 2); badges.push('★收藏'); }
+      return { name, priority, badges };
+    }).sort((a, b) => a.priority - b.priority || a.name.localeCompare(b.name, 'zh-CN'));
+  }
+
+  async function fetchWorldbookEntries(bookName) {
+    const th = getTH();
+    if (!th || typeof th.getWorldbook !== 'function') return [];
+    try {
+      const entries = await th.getWorldbook(bookName);
+      return Array.isArray(entries) ? entries : [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async function writeEntryToWorldbook(bookName, opts) {
+    const th = getTH();
+    if (!th || typeof th.updateWorldbookWith !== 'function') {
+      throw new Error('未检测到酒馆助手 (TavernHelper) 世界书接口');
+    }
+    const keys = String(opts.keys || '')
+      .split(/[,，\n]/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    const isConstant = opts.light === 'blue';
+
+    await th.updateWorldbookWith(bookName, entries => {
+      const list = Array.isArray(entries) ? [...entries] : [];
+      if (opts.mode === 'update' && opts.targetUid != null && opts.targetUid !== '') {
+        const idx = list.findIndex(e => String(e.uid) === String(opts.targetUid));
+        if (idx >= 0) {
+          list[idx] = {
+            ...list[idx],
+            name: opts.title || list[idx].name,
+            content: opts.content,
+            strategy: {
+              ...(list[idx].strategy || {}),
+              type: isConstant ? 'constant' : 'selective',
+              keys
+            }
+          };
+          return list;
+        }
+      }
+      const maxUid = list.reduce((m, e) => Math.max(m, Number(e.uid) || 0), -1);
+      list.push({
+        uid: maxUid + 1,
+        name: opts.title || '新建设定条目',
+        enabled: true,
+        strategy: {
+          type: isConstant ? 'constant' : 'selective',
+          keys,
+          keys_secondary: { logic: 'and_any', keys: [] },
+          scan_depth: 'same_as_global'
+        },
+        position: {
+          type: 'before_character_definition',
+          role: 'system',
+          depth: 4,
+          order: 100
+        },
+        content: opts.content,
+        probability: 100,
+        recursion: { prevent_incoming: false, prevent_outgoing: false, delay_until: null },
+        effect: { sticky: null, cooldown: null, delay: null }
+      });
+      return list;
+    }, { render: 'debounced' });
+  }
+
+  // ==================== AI 生成引擎（主 API + 副 API + 流式 + 停止） ====================
+
+  let activeGeneration = null; // { type: 'main'|'custom', genId, abortCtrl, cleanupListeners }
+
+  function stopCurrentGeneration() {
+    if (!activeGeneration) return;
+    try {
+      if (activeGeneration.type === 'main') {
+        const th = getTH();
+        if (th && typeof th.stopGenerationById === 'function' && activeGeneration.genId) {
+          th.stopGenerationById(activeGeneration.genId);
+        }
+      } else if (activeGeneration.abortCtrl) {
+        activeGeneration.abortCtrl.abort();
+      }
+      if (typeof activeGeneration.cleanupListeners === 'function') {
+        activeGeneration.cleanupListeners();
+      }
+    } catch (_) {}
+    activeGeneration = null;
+  }
+
+  async function callAI({ systemPrompt, userPrompt, onChunk }) {
+    stopCurrentGeneration();
+    if (store.apiMode === 'custom') {
+      const profile = store.customApis.find(p => p.id === store.activeCustomApiId);
+      if (!profile || !profile.baseUrl || !profile.model) {
+        throw new Error('请先在「模板与设置」中添加并选中一个完整的副 API 配置');
+      }
+      return await callCustomOpenAI(profile, systemPrompt, userPrompt, onChunk);
+    }
+    return await callMainTavernAPI(systemPrompt, userPrompt, onChunk);
+  }
+
+  async function callMainTavernAPI(systemPrompt, userPrompt, onChunk) {
+    const th = getTH();
+    if (!th || typeof th.generateRaw !== 'function') {
+      throw new Error('未检测到 TavernHelper.generateRaw，请确认已启用新版酒馆助手或切换至自定义副 API');
+    }
+    const genId = 'nnps_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    let streamedText = '';
+    const listeners = [];
+
+    const registerStreamListener = () => {
+      const evOn = WIN.eventOn || window.eventOn || (th && th.eventOn);
+      const evOff = WIN.eventRemoveListener || window.eventRemoveListener || (th && th.eventRemoveListener);
+      const iframeEv = WIN.iframe_events || window.iframe_events || {};
+      if (typeof evOn !== 'function' || !store.streamEnabled) return;
+
+      const incName = iframeEv.STREAM_TOKEN_RECEIVED_INCREMENTALLY || 'js_stream_token_received_incrementally';
+      const fullName = iframeEv.STREAM_TOKEN_RECEIVED_FULLY || 'js_stream_token_received_fully';
+
+      const onFull = (text, id) => {
+        if (id && id !== genId) return;
+        if (typeof text === 'string' && text.length >= streamedText.length) {
+          streamedText = text;
+          if (onChunk) onChunk(streamedText);
+        }
+      };
+      const onInc = (delta, id) => {
+        if (id && id !== genId) return;
+        if (typeof delta === 'string') {
+          streamedText += delta;
+          if (onChunk) onChunk(streamedText);
+        }
+      };
+      try {
+        evOn(fullName, onFull);
+        listeners.push(() => typeof evOff === 'function' && evOff(fullName, onFull));
+      } catch (_) {}
+      try {
+        evOn(incName, onInc);
+        listeners.push(() => typeof evOff === 'function' && evOff(incName, onInc));
+      } catch (_) {}
+    };
+
+    const cleanupListeners = () => {
+      while (listeners.length) {
+        const fn = listeners.pop();
+        try { fn(); } catch (_) {}
+      }
+    };
+
+    activeGeneration = { type: 'main', genId, cleanupListeners };
+    registerStreamListener();
+
+    try {
+      const res = await th.generateRaw({
+        generation_id: genId,
+        ordered_prompts: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        should_stream: !!store.streamEnabled,
+        should_silence: true
+      });
+      const finalText = typeof res === 'string'
+        ? res
+        : (res && (res.text || res.content || res.message)) || streamedText;
+      if (onChunk && finalText) onChunk(finalText);
+      return finalText;
+    } finally {
+      cleanupListeners();
+      if (activeGeneration && activeGeneration.genId === genId) activeGeneration = null;
+    }
+  }
+
+  async function callCustomOpenAI(profile, systemPrompt, userPrompt, onChunk) {
+    const abortCtrl = new AbortController();
+    activeGeneration = { type: 'custom', abortCtrl };
+    const endpoint = profile.baseUrl.replace(/\/+$/, '') + '/chat/completions';
+    const headers = { 'Content-Type': 'application/json' };
+    if (profile.apiKey) headers['Authorization'] = 'Bearer ' + profile.apiKey.trim();
+
+    const body = {
+      model: profile.model.trim(),
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt }
+      ],
+      stream: !!store.streamEnabled
+    };
+    if (profile.temperature !== '' && profile.temperature != null && !isNaN(Number(profile.temperature))) {
+      body.temperature = Number(profile.temperature);
+    }
+    if (profile.maxTokens && !isNaN(Number(profile.maxTokens))) {
+      body.max_tokens = Number(profile.maxTokens);
+    }
+
+    try {
+      const resp = await WIN.fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: abortCtrl.signal
+      });
+      if (!resp.ok) {
+        const errText = await resp.text().catch(() => '');
+        throw new Error(`副 API 请求失败 (${resp.status})：${errText.slice(0, 200)}`);
+      }
+      if (!store.streamEnabled || !resp.body) {
+        const data = await resp.json();
+        const txt = data?.choices?.[0]?.message?.content || '';
+        if (onChunk) onChunk(txt);
+        return txt;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder('utf-8');
+      let buffer = '';
+      let fullText = '';
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() || '';
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) continue;
+          const payload = trimmed.slice(5).trim();
+          if (payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload);
+            const delta = parsed?.choices?.[0]?.delta?.content || '';
+            if (delta) {
+              fullText += delta;
+              if (onChunk) onChunk(fullText);
+            }
+          } catch (_) {}
+        }
+      }
+      return fullText;
+    } finally {
+      if (activeGeneration && activeGeneration.abortCtrl === abortCtrl) activeGeneration = null;
+    }
+  }
+
+  async function fetchCustomModelList(baseUrl, apiKey) {
+    const cleanUrl = String(baseUrl || '').trim().replace(/\/+$/, '');
+    if (!cleanUrl) throw new Error('请先填写 Base URL');
+    const headers = {};
+    if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey.trim();
+    try {
+      const resp = await WIN.fetch(cleanUrl + '/models', { headers });
+      if (resp.ok) {
+        const data = await resp.json();
+        const arr = Array.isArray(data?.data) ? data.data : (Array.isArray(data) ? data : []);
+        const ids = arr.map(m => typeof m === 'string' ? m : m.id).filter(Boolean).sort();
+        if (ids.length) return ids;
+      }
+    } catch (_) {}
+    // 回退到酒馆助手自带 getModelList（绕过部分 CORS）
+    const th = getTH();
+    if (th && typeof th.getModelList === 'function') {
+      const res = await th.getModelList({ apiurl: cleanUrl, key: apiKey || '' });
+      if (Array.isArray(res) && res.length) return res.map(x => typeof x === 'string' ? x : (x.id || String(x)));
+    }
+    throw new Error('拉取模型列表失败，请检查 Base URL / API Key 或手动填写模型名');
+  }
+
+  // ==================== 运行时状态 ====================
+
+  const uiState = {
+    isOpen: false,
+    activeTab: 'generate', // generate | personas | settings
+    targetType: 'user', // user | char | custom_char | world | audit
+    actionMode: 'complete', // complete | optimize | random
+    selectedFlavors: [],
+    customFlavor: '',
+    randomGender: '',
+    randomEra: '',
+    randomRelation: '',
+    selectedUserTemplate: store.prefs.userTemplateKey || 'user_detailed_yaml',
+    selectedCharModules: ['main'],
+    selectedWorldModules: ['core', 'worldview'],
+    stepByStep: true,
+    anchorPersonaKey: '',
+    optimizeSourceText: '',
+    userInputText: '',
+    auditSourceText: '',
+    auditMode: 'both', // check | compress | both
+    // 世界书参考
+    wbOpen: false,
+    wbList: [],
+    wbLoaded: false,
+    wbSearch: '',
+    wbActiveBook: '',
+    wbEntriesCache: {},
+    selectedWbEntries: [], // [{ book, uid, name, content, tokens }]
+    // 输出与分步工作包
+    outputText: '',
+    isGenerating: false,
+    generatedPack: [], // [{ id, title, tag, content, keys, constant }]
+    activePackIdx: -1,
+    auditBeforeTokens: 0,
+    // Tab 2 人设一览 & 历史
+    personaSubTab: 'list', // list | diff | history
+    expandedPersonaKey: '',
+    diffKeyA: '',
+    diffKeyB: '',
+    // Tab 3 设置子页
+    settingsSubTab: 'api', // api | prompts | appearance | backup
+    editingApiId: '',
+    editingPromptId: store.activePromptId || 'default_general',
+    editingTemplateKey: 'user_detailed_yaml',
+    includeApiKeyInBackup: false
+  };
+
+  // ==================== 提示词构建器 ====================
+
+  function buildPromptPair(overrideModule) {
+    const activePromptObj = store.prompts.find(p => p.id === store.activePromptId) || store.prompts[0] || DEFAULT_PROMPTS[0];
+    const fmt = store.prefs.format || 'yaml';
+    const userPronoun = store.prefs.userPronoun || '{{user}}';
+    const charRefMode = store.prefs.charRefMode || 'single';
+
+    const formatRule = fmt === 'yaml'
+      ? '【输出格式】纯 YAML 格式，使用清晰的 `# >>> 模块名 <<<` 注释分隔，键值工整，禁止包裹多余的 Markdown 代码块围栏或解释文字。'
+      : `【输出格式】${store.templates.hybrid_guide || DEFAULT_TEMPLATES.hybrid_guide}`;
+
+    const pronounRule = userPronoun === '{{user}}'
+      ? '【用户人称锁定】全文指代用户时**必须统一使用 `{{user}}`**，严禁将用户与角色混淆或擅自替用户做决定（防穿皮套铁律）。'
+      : `【用户人称锁定】全文指代用户时统一使用「${userPronoun}」，同时严禁将用户与角色混淆或擅自代演用户行为。`;
+
+    const charRefRule = (uiState.targetType === 'char' || uiState.targetType === 'custom_char' || uiState.targetType === 'world')
+      ? (charRefMode === 'multi'
+          ? '【多人卡/模拟器指代铁律】当前为多人卡/模拟器场景，**严禁在任何地方出现 `{{char}}` 宏占位符**！所有角色必须一律使用各自的具体姓名或明确称呼指代，防止卡片名称串台。'
+          : '【单人卡指代规则】当前为单人卡，指代主角时可使用角色本名或 `{{char}}`，但需前后统一、清晰不混淆。')
+      : '';
+
+    const flavorTexts = uiState.selectedFlavors
+      .map(id => FLAVOR_OPTIONS.find(f => f.id === id))
+      .filter(Boolean)
+      .map(f => `${f.label}（${f.desc}）`);
+    if (uiState.customFlavor.trim()) flavorTexts.push(uiState.customFlavor.trim());
+    const flavorBlock = flavorTexts.length
+      ? `【风味与叙事基调】请将以下风味自然融入人物性格、过往与互动张力中：${flavorTexts.join('；')}。`
+      : '';
+
+    const wbContextBlock = uiState.selectedWbEntries.length
+      ? '【参考世界书背景条目】\n' + uiState.selectedWbEntries
+          .map(e => `--- [${e.book} / ${e.name}] ---\n${e.content}`)
+          .join('\n\n')
+      : '';
+
+    const systemPrompt = [
+      activePromptObj.systemPrompt,
+      formatRule,
+      pronounRule,
+      charRefRule
+    ].filter(Boolean).join('\n\n');
+
+    const parts = [];
+
+    // 1. 矛盾检查 & Token 瘦身模式
+    if (uiState.targetType === 'audit') {
+      const modeDesc = uiState.auditMode === 'check'
+        ? '仅做【矛盾性排查】：逐条列出年龄/时间线/称呼/性格/互动红线等逻辑冲突与具体修改建议。'
+        : uiState.auditMode === 'compress'
+          ? '仅做【重复内容瘦身】：合并语义重复的条目与废话修饰，在完整保留核心设定与所有红线的前提下最大化压缩 Token，并直接输出精简后的完整设定。'
+          : '先给出简明【矛盾排查报告】（列出发现的时间线/年龄/性格/红线冲突点，若无冲突说明“未发现明显矛盾”），随后用 `=== 瘦身优化版 ===` 分隔并输出去重压缩、修正矛盾后的完整设定。';
+      parts.push(`【任务类型】人设/世界书矛盾排查与 Token 瘦身\n【执行要求】${modeDesc}`);
+      if (uiState.userInputText.trim()) parts.push(`【补充说明】\n${uiState.userInputText.trim()}`);
+      if (wbContextBlock) parts.push(wbContextBlock);
+      parts.push(`【待检查的设定原文】\n${uiState.auditSourceText.trim() || '（未粘贴原文，请仅基于上方所选世界书条目检查）'}`);
+      return { systemPrompt, userPrompt: parts.join('\n\n') };
+    }
+
+    // 2. 按我定制专属 Char
+    if (uiState.targetType === 'custom_char') {
+      const personas = getUserPersonas();
+      const anchor = personas.find(p => p.key === uiState.anchorPersonaKey);
+      const anchorText = anchor ? anchor.description : uiState.optimizeSourceText.trim();
+      const depthMap = {
+        detailed: '完整详细版（信息丰满、心理层次与细节详实）',
+        moderate: '适中标准版（结构均衡、实用耐看）',
+        concise: '精简紧凑版（低 Token、句句干货）'
+      };
+      parts.push(`【任务类型】以 {{user}} 人设为锚点，反向定制专属角色卡`);
+      parts.push(`【定制要求】请仔细阅读下方 {{user}} 的性格、生活习惯、喜好与最高优先级红线，量身设计一位能与 {{user}} 产生极佳互动张力或互补化学反应的专属角色，且**绝对不可违背 {{user}} 的任何禁忌红线**。`);
+      parts.push(`【设定体量】${depthMap[store.prefs.charDepth] || depthMap.moderate}${store.prefs.targetTokens ? `，目标约 ${store.prefs.targetTokens} 字/Token` : ''}`);
+      if (flavorBlock) parts.push(flavorBlock);
+      if (overrideModule) {
+        parts.push(`【当前分步生成模块】请基于已生成的主卡设定，专门扩展编写「${overrideModule.label}」模块（建议标签：<${overrideModule.tag}>），确保与主卡高度一致且不重复主卡已有内容。`);
+        const mainMod = uiState.generatedPack[0];
+        if (mainMod) parts.push(`【已确认的主卡设定】\n${mainMod.content}`);
+      } else {
+        parts.push(`【参考结构模板】\n${store.templates.char_card_yaml || DEFAULT_TEMPLATES.char_card_yaml}`);
+      }
+      if (anchorText) parts.push(`【锚点 {{user}} 人设】\n${anchorText}`);
+      if (uiState.userInputText.trim()) parts.push(`【额外脑洞/偏好补充】\n${uiState.userInputText.trim()}`);
+      if (wbContextBlock) parts.push(wbContextBlock);
+      return { systemPrompt, userPrompt: parts.join('\n\n') };
+    }
+
+    // 3. {{user}} 人设
+    if (uiState.targetType === 'user') {
+      const tplContent = getTemplateContentByKey(uiState.selectedUserTemplate);
+      if (uiState.actionMode === 'complete') {
+        parts.push('【任务类型】生成新的 {{user}} 个人人设（基于输入文本/关键词补全）');
+      } else if (uiState.actionMode === 'optimize') {
+        parts.push('【任务类型】优化现有 {{user}} 人设（保留核心性格与所有红线，提升结构清晰度、细节质感与可玩性）');
+      } else {
+        parts.push('【任务类型】随机盲盒生成一份鲜活立体、不脸谱化的 {{user}} 个人人设');
+        const filters = [];
+        if (uiState.randomGender.trim()) filters.push(`性别倾向：${uiState.randomGender.trim()}`);
+        if (uiState.randomEra.trim()) filters.push(`时代/背景：${uiState.randomEra.trim()}`);
+        if (uiState.randomRelation.trim()) filters.push(`风格偏好：${uiState.randomRelation.trim()}`);
+        if (filters.length) parts.push(`【随机筛选条件】${filters.join('；')}`);
+      }
+      if (flavorBlock) parts.push(flavorBlock);
+      if (tplContent) parts.push(`【严格参考以下通用字段骨架（按需填充，切勿照抄占位符）】\n${tplContent}`);
+      if (uiState.actionMode === 'optimize' && uiState.optimizeSourceText.trim()) {
+        parts.push(`【现有 {{user}} 人设原文】\n${uiState.optimizeSourceText.trim()}`);
+      }
+      if (uiState.userInputText.trim()) {
+        parts.push(`【用户输入的关键词/需求】\n${uiState.userInputText.trim()}`);
+      }
+      if (wbContextBlock) parts.push(wbContextBlock);
+      return { systemPrompt, userPrompt: parts.join('\n\n') };
+    }
+
+    // 4. {{char}} 角色卡
+    if (uiState.targetType === 'char') {
+      const depthMap = {
+        detailed: '完整详细版（人物刻画丰满、层次分明）',
+        moderate: '适中标准版（均衡精炼、适合日常游玩）',
+        concise: '精简紧凑版（极简省 Token、核心突出）'
+      };
+      if (overrideModule) {
+        parts.push(`【任务类型】分步扩展 {{char}} 世界书模块：${overrideModule.label}（建议标签 <${overrideModule.tag}>）`);
+        const mainMod = uiState.generatedPack[0];
+        if (mainMod) parts.push(`【已确认的主卡设定（请保持时间线、称呼、性格严格一致，避免重复）】\n${mainMod.content}`);
+      } else {
+        const actionDesc = uiState.actionMode === 'optimize'
+          ? '优化/重塑现有角色卡设定'
+          : uiState.actionMode === 'random'
+            ? '随机盲盒生成一位原创角色卡'
+            : '根据关键词/梗概补全生成角色卡';
+        parts.push(`【任务类型】${actionDesc}`);
+        parts.push(`【设定体量】${depthMap[store.prefs.charDepth] || depthMap.moderate}${store.prefs.targetTokens ? `，目标约 ${store.prefs.targetTokens} 字/Token` : ''}`);
+        if (uiState.actionMode === 'random') {
+          const filters = [];
+          if (uiState.randomGender.trim()) filters.push(`性别倾向：${uiState.randomGender.trim()}`);
+          if (uiState.randomEra.trim()) filters.push(`时代/世界观：${uiState.randomEra.trim()}`);
+          if (uiState.randomRelation.trim()) filters.push(`关系张力：${uiState.randomRelation.trim()}`);
+          if (filters.length) parts.push(`【随机条件】${filters.join('；')}`);
+        }
+        parts.push(`【参考结构模板】\n${store.templates.char_card_yaml || DEFAULT_TEMPLATES.char_card_yaml}`);
+      }
+      if (flavorBlock) parts.push(flavorBlock);
+      if (uiState.actionMode === 'optimize' && uiState.optimizeSourceText.trim()) {
+        parts.push(`【现有角色设定原文】\n${uiState.optimizeSourceText.trim()}`);
+      }
+      if (uiState.userInputText.trim()) parts.push(`【灵感/关键词/要求】\n${uiState.userInputText.trim()}`);
+      if (wbContextBlock) parts.push(wbContextBlock);
+      return { systemPrompt, userPrompt: parts.join('\n\n') };
+    }
+
+    // 5. 大世界 / 世界观卡
+    if (overrideModule) {
+      parts.push(`【任务类型】分步生成大世界世界书模块：${overrideModule.label}（请使用 <${overrideModule.tag}> 标签包裹）`);
+      const mainMod = uiState.generatedPack[0];
+      if (mainMod) parts.push(`【已确认的 <核心> 设定】\n${mainMod.content}`);
+    } else {
+      parts.push(`【任务类型】${uiState.actionMode === 'random' ? '随机盲盒生成' : uiState.actionMode === 'optimize' ? '优化重塑' : '补全生成'}大世界/模拟器核心设定`);
+      parts.push(`【参考结构模板】\n${store.templates.grand_world_xml || DEFAULT_TEMPLATES.grand_world_xml}`);
+    }
+    if (flavorBlock) parts.push(flavorBlock);
+    if (uiState.actionMode === 'optimize' && uiState.optimizeSourceText.trim()) {
+      parts.push(`【现有世界观原文】\n${uiState.optimizeSourceText.trim()}`);
+    }
+    if (uiState.userInputText.trim()) parts.push(`【世界观梗概/需求】\n${uiState.userInputText.trim()}`);
+    if (wbContextBlock) parts.push(wbContextBlock);
+    return { systemPrompt, userPrompt: parts.join('\n\n') };
+  }
+
+  function getTemplateContentByKey(key) {
+    if (key === 'user_extension') {
+      return `# >>> 专项扩展设定: <主题名> <<<\n# 仅围绕单一维度（如校园日常/职场线/特殊习惯/某段关系）补充细节，不重复基础档案`;
+    }
+    if (store.templates && store.templates[key]) return store.templates[key];
+    const custom = store.customTemplates.find(t => t.id === key);
+    return custom ? custom.content : '';
+  }
+
+  // ==================== 样式注入（液态毛玻璃 + 纯黑夜间 + 纸书日间） ====================
+
+  const STYLE_ID = 'nnps-studio-style-v1';
+
+  function injectStyles() {
+    let el = DOC.getElementById(STYLE_ID);
+    if (el) el.remove();
+    el = DOC.createElement('style');
+    el.id = STYLE_ID;
+    el.textContent = `
+      #nnps-overlay {
+        --nnps-bg: rgba(20, 22, 30, var(--nnps-glass-opacity, 0.72));
+        --nnps-surface: rgba(255, 255, 255, 0.06);
+        --nnps-surface-2: rgba(255, 255, 255, 0.10);
+        --nnps-border: rgba(255, 255, 255, 0.14);
+        --nnps-text: #f3f4f8;
+        --nnps-muted: rgba(235, 238, 248, 0.65);
+        --nnps-accent: #f48fb1;
+        --nnps-accent-2: #ce93d8;
+        --nnps-accent-bg: rgba(244, 143, 177, 0.18);
+        --nnps-danger: #ff6b81;
+        --nnps-success: #4cd964;
+        --nnps-shadow: 0 24px 64px rgba(0, 0, 0, 0.48);
+        --nnps-blur: blur(var(--nnps-glass-blur, 18px)) saturate(160%);
+        --nnps-input-bg: rgba(0, 0, 0, 0.28);
+
+        position: fixed;
+        inset: 0;
+        z-index: 99990;
+        display: none;
+        align-items: center;
+        justify-content: center;
+        background: rgba(8, 10, 16, 0.45);
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+        color: var(--nnps-text);
+        box-sizing: border-box;
+      }
+      #nnps-overlay.open { display: flex; }
+
+      #nnps-overlay[data-theme="dark"] {
+        --nnps-bg: #14161c;
+        --nnps-surface: #1e212b;
+        --nnps-surface-2: #282c38;
+        --nnps-border: rgba(255, 255, 255, 0.10);
+        --nnps-text: #eef0f6;
+        --nnps-muted: #98a0b3;
+        --nnps-input-bg: #101218;
+        --nnps-blur: none;
+      }
+      #nnps-overlay[data-theme="light"] {
+        --nnps-bg: #f7f3ec;
+        --nnps-surface: #ffffff;
+        --nnps-surface-2: #efe9df;
+        --nnps-border: rgba(60, 48, 36, 0.14);
+        --nnps-text: #2c2520;
+        --nnps-muted: #766a5e;
+        --nnps-accent: #c95b80;
+        --nnps-accent-2: #8e5cb5;
+        --nnps-accent-bg: rgba(201, 91, 128, 0.12);
+        --nnps-input-bg: #fcfaf6;
+        --nnps-blur: none;
+        --nnps-shadow: 0 18px 48px rgba(44, 37, 32, 0.18);
+      }
+
+      #nnps-overlay *, #nnps-overlay *::before, #nnps-overlay *::after {
+        box-sizing: border-box;
+      }
+
+      .nnps-modal {
+        width: min(1060px, 96vw);
+        height: min(90dvh, 860px);
+        background: var(--nnps-bg);
+        backdrop-filter: var(--nnps-blur);
+        -webkit-backdrop-filter: var(--nnps-blur);
+        border: 1px solid var(--nnps-border);
+        border-radius: 20px;
+        box-shadow: var(--nnps-shadow);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      @media (max-width: 720px) {
+        .nnps-modal {
+          width: 100vw;
+          height: 100dvh;
+          max-height: 100dvh;
+          border-radius: 0;
+          border: none;
+        }
+      }
+
+      .nnps-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid var(--nnps-border);
+        gap: 10px;
+        flex-shrink: 0;
+      }
+      .nnps-title-wrap {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+      }
+      .nnps-title {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: 0.3px;
+        white-space: nowrap;
+      }
+      .nnps-ver {
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--nnps-accent-bg);
+        color: var(--nnps-accent);
+        font-weight: 600;
+      }
+      .nnps-header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .nnps-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 8px 16px;
+        border-bottom: 1px solid var(--nnps-border);
+        flex-shrink: 0;
+        overflow-x: auto;
+      }
+      .nnps-tab {
+        flex: 1;
+        min-width: 96px;
+        text-align: center;
+        padding: 8px 12px;
+        border-radius: 12px;
+        border: 1px solid transparent;
+        background: transparent;
+        color: var(--nnps-muted);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.18s ease;
+        white-space: nowrap;
+      }
+      .nnps-tab.active {
+        background: var(--nnps-accent-bg);
+        border-color: var(--nnps-accent);
+        color: var(--nnps-accent);
+      }
+
+      .nnps-body {
+        flex: 1;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 14px 16px 24px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .nnps-card {
+        background: var(--nnps-surface);
+        border: 1px solid var(--nnps-border);
+        border-radius: 14px;
+        padding: 12px 14px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .nnps-card-title {
+        font-size: 13px;
+        font-weight: 700;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .nnps-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .nnps-grid-2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+      @media (max-width: 640px) {
+        .nnps-grid-2 { grid-template-columns: 1fr; }
+      }
+
+      .nnps-pill {
+        padding: 6px 12px;
+        border-radius: 999px;
+        border: 1px solid var(--nnps-border);
+        background: var(--nnps-surface);
+        color: var(--nnps-text);
+        font-size: 12px;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        user-select: none;
+      }
+      .nnps-pill:hover { border-color: var(--nnps-accent); }
+      .nnps-pill.active {
+        background: var(--nnps-accent-bg);
+        border-color: var(--nnps-accent);
+        color: var(--nnps-accent);
+        font-weight: 600;
+      }
+
+      .nnps-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 5px;
+        padding: 8px 14px;
+        border-radius: 11px;
+        border: 1px solid var(--nnps-border);
+        background: var(--nnps-surface-2);
+        color: var(--nnps-text);
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: all 0.15s ease;
+        white-space: nowrap;
+      }
+      .nnps-btn:hover { border-color: var(--nnps-accent); }
+      .nnps-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+      .nnps-btn.primary {
+        background: linear-gradient(135deg, var(--nnps-accent), var(--nnps-accent-2));
+        border-color: transparent;
+        color: #fff;
+      }
+      .nnps-btn.danger {
+        background: rgba(255, 107, 129, 0.16);
+        border-color: var(--nnps-danger);
+        color: var(--nnps-danger);
+      }
+      .nnps-btn.sm {
+        padding: 5px 10px;
+        font-size: 12px;
+        border-radius: 9px;
+      }
+
+      .nnps-input, .nnps-select, .nnps-textarea {
+        width: 100%;
+        padding: 8px 11px;
+        border-radius: 10px;
+        border: 1px solid var(--nnps-border);
+        background: var(--nnps-input-bg);
+        color: var(--nnps-text);
+        font-size: 13px;
+        font-family: inherit;
+        outline: none;
+      }
+      .nnps-input:focus, .nnps-select:focus, .nnps-textarea:focus {
+        border-color: var(--nnps-accent);
+      }
+      .nnps-textarea {
+        resize: vertical;
+        min-height: 92px;
+        line-height: 1.55;
+      }
+      .nnps-textarea.code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        font-size: 12.5px;
+        min-height: 220px;
+      }
+
+      .nnps-label {
+        font-size: 12px;
+        color: var(--nnps-muted);
+        margin-bottom: 4px;
+        display: block;
+      }
+      .nnps-muted {
+        font-size: 12px;
+        color: var(--nnps-muted);
+      }
+      .nnps-badge {
+        display: inline-block;
+        font-size: 11px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        background: var(--nnps-surface-2);
+        color: var(--nnps-muted);
+      }
+      .nnps-badge.accent {
+        background: var(--nnps-accent-bg);
+        color: var(--nnps-accent);
+      }
+
+      .nnps-wb-list {
+        max-height: 220px;
+        overflow-y: auto;
+        border: 1px solid var(--nnps-border);
+        border-radius: 10px;
+        padding: 6px;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        background: var(--nnps-input-bg);
+      }
+      .nnps-wb-item {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 6px 8px;
+        border-radius: 8px;
+        cursor: pointer;
+        font-size: 12.5px;
+      }
+      .nnps-wb-item:hover { background: var(--nnps-surface-2); }
+      .nnps-wb-item.active { background: var(--nnps-accent-bg); color: var(--nnps-accent); }
+
+      .nnps-persona-item {
+        border: 1px solid var(--nnps-border);
+        border-radius: 12px;
+        background: var(--nnps-input-bg);
+        overflow: hidden;
+      }
+      .nnps-persona-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 10px 12px;
+        cursor: pointer;
+        gap: 8px;
+      }
+      .nnps-persona-body {
+        padding: 10px 12px;
+        border-top: 1px solid var(--nnps-border);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .nnps-pre {
+        margin: 0;
+        white-space: pre-wrap;
+        word-break: break-word;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        max-height: 260px;
+        overflow-y: auto;
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: var(--nnps-surface);
+      }
+
+      .nnps-diff-box {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 12px;
+        line-height: 1.5;
+        max-height: 360px;
+        overflow: auto;
+        border: 1px solid var(--nnps-border);
+        border-radius: 10px;
+        background: var(--nnps-input-bg);
+        padding: 8px;
+      }
+      .nnps-diff-line { white-space: pre-wrap; word-break: break-all; padding: 1px 6px; border-radius: 4px; }
+      .nnps-diff-line.add { background: rgba(76, 217, 100, 0.16); color: #7ef29a; }
+      .nnps-diff-line.del { background: rgba(255, 107, 129, 0.16); color: #ff8fa0; }
+      #nnps-overlay[data-theme="light"] .nnps-diff-line.add { color: #197a32; }
+      #nnps-overlay[data-theme="light"] .nnps-diff-line.del { color: #b9243a; }
+
+      .nnps-subdialog-mask {
+        position: fixed;
+        inset: 0;
+        z-index: 99995;
+        background: rgba(0, 0, 0, 0.55);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 16px;
+      }
+      .nnps-subdialog {
+        width: min(520px, 95vw);
+        max-height: 86dvh;
+        overflow-y: auto;
+        background: var(--nnps-bg);
+        backdrop-filter: var(--nnps-blur);
+        -webkit-backdrop-filter: var(--nnps-blur);
+        border: 1px solid var(--nnps-border);
+        border-radius: 16px;
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+        color: var(--nnps-text);
+        box-shadow: var(--nnps-shadow);
+      }
+
+      #nnps-fab {
+        position: fixed;
+        z-index: 99980;
+        width: 44px;
+        height: 44px;
+        border-radius: 50%;
+        border: 1px solid rgba(255, 255, 255, 0.28);
+        background: linear-gradient(135deg, rgba(244, 143, 177, 0.88), rgba(206, 147, 216, 0.88));
+        backdrop-filter: blur(10px);
+        -webkit-backdrop-filter: blur(10px);
+        color: #fff;
+        font-size: 19px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: grab;
+        box-shadow: 0 6px 20px rgba(0, 0, 0, 0.32);
+        user-select: none;
+        touch-action: none;
+        transition: opacity 0.35s ease, transform 0.2s ease;
+      }
+      #nnps-fab.idle { opacity: 0.42; }
+      #nnps-fab:active { cursor: grabbing; transform: scale(0.95); }
+
+      #nnps-toast-wrap {
+        position: fixed;
+        top: 16px;
+        left: 50%;
+        transform: translateX(-50%);
+        z-index: 99999;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        pointer-events: none;
+      }
+      .nnps-toast {
+        padding: 8px 16px;
+        border-radius: 999px;
+        background: rgba(24, 26, 36, 0.92);
+        color: #fff;
+        font-size: 13px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+      }
+      .nnps-toast.error { background: rgba(190, 38, 60, 0.94); }
+      .nnps-toast.success { background: rgba(34, 139, 78, 0.94); }
+    `;
+    DOC.head.appendChild(el);
+  }
+
+  function showToast(msg, type = 'info') {
+    let wrap = DOC.getElementById('nnps-toast-wrap');
+    if (!wrap) {
+      wrap = DOC.createElement('div');
+      wrap.id = 'nnps-toast-wrap';
+      DOC.body.appendChild(wrap);
+    }
+    const t = DOC.createElement('div');
+    t.className = 'nnps-toast ' + type;
+    t.textContent = msg;
+    wrap.appendChild(t);
+    setTimeout(() => {
+      t.style.opacity = '0';
+      t.style.transition = 'opacity 0.25s';
+      setTimeout(() => t.remove(), 260);
+    }, 2400);
+  }
+
+  // ==================== 主模态框挂载与渲染 ====================
+
+  let overlayEl = null;
+  let fabEl = null;
+  let fabIdleTimer = null;
+
+  function applyThemeVars() {
+    if (!overlayEl) return;
+    overlayEl.setAttribute('data-theme', store.theme || 'glass-dark');
+    overlayEl.style.setProperty('--nnps-glass-opacity', String(store.glassOpacity ?? 0.72));
+    overlayEl.style.setProperty('--nnps-glass-blur', (store.glassBlur ?? 18) + 'px');
+  }
+
+  function ensureOverlay() {
+    let el = DOC.getElementById('nnps-overlay');
+    if (el) el.remove();
+    el = DOC.createElement('div');
+    el.id = 'nnps-overlay';
+    el.innerHTML = `<div class="nnps-modal" id="nnps-modal"></div>`;
+    el.addEventListener('click', e => {
+      if (e.target === el) closeModal();
+    });
+    DOC.body.appendChild(el);
+    overlayEl = el;
+    applyThemeVars();
+  }
+
+  function openModal() {
+    if (!overlayEl || !DOC.body.contains(overlayEl)) ensureOverlay();
+    uiState.isOpen = true;
+    overlayEl.classList.add('open');
+    renderModal();
+  }
+
+  function closeModal() {
+    uiState.isOpen = false;
+    if (overlayEl) overlayEl.classList.remove('open');
+  }
+
+  function renderModal() {
+    if (!overlayEl) return;
+    const modal = overlayEl.querySelector('#nnps-modal');
+    if (!modal) return;
+    const prevScroll = modal.querySelector('.nnps-body')?.scrollTop || 0;
+
+    modal.innerHTML = `
+      <div class="nnps-header">
+        <div class="nnps-title-wrap">
+          <span class="nnps-title">✨ 宁宁人设工坊</span>
+          <span class="nnps-ver">v${VERSION}</span>
+        </div>
+        <div class="nnps-header-actions">
+          <button class="nnps-btn sm" id="nnps-quick-theme" title="切换主题">${store.theme === 'light' ? '☀️ 纸书' : store.theme === 'dark' ? '🌙 纯黑' : '🫧 毛玻璃'}</button>
+          <button class="nnps-btn sm" id="nnps-close-btn">✕ 关闭</button>
+        </div>
+      </div>
+      <div class="nnps-tabs">
+        <button class="nnps-tab ${uiState.activeTab === 'generate' ? 'active' : ''}" data-tab="generate">✨ 生成与优化</button>
+        <button class="nnps-tab ${uiState.activeTab === 'personas' ? 'active' : ''}" data-tab="personas">👤 人设一览与历史</button>
+        <button class="nnps-tab ${uiState.activeTab === 'settings' ? 'active' : ''}" data-tab="settings">⚙️ 模板与设置</button>
+      </div>
+      <div class="nnps-body" id="nnps-body">
+        ${uiState.activeTab === 'generate' ? renderGenerateTab()
+          : uiState.activeTab === 'personas' ? renderPersonasTab()
+          : renderSettingsTab()}
+      </div>
+    `;
+
+    bindModalEvents(modal);
+    const bodyEl = modal.querySelector('.nnps-body');
+    if (bodyEl && prevScroll > 0) bodyEl.scrollTop = prevScroll;
+  }
+
+  // ==================== Tab 1: 生成与优化 ====================
+
+  function renderGenerateTab() {
+    const personas = getUserPersonas();
+    const isCharLike = uiState.targetType === 'char' || uiState.targetType === 'custom_char';
+    const isWorld = uiState.targetType === 'world';
+    const isAudit = uiState.targetType === 'audit';
+    const isUser = uiState.targetType === 'user';
+
+    const apiOptions = [
+      `<option value="main" ${store.apiMode === 'main' ? 'selected' : ''}>酒馆主 API (TavernHelper)</option>`,
+      ...store.customApis.map(p =>
+        `<option value="custom:${escHtml(p.id)}" ${store.apiMode === 'custom' && store.activeCustomApiId === p.id ? 'selected' : ''}>副 API · ${escHtml(p.name || p.model)}</option>`
+      )
+    ].join('');
+
+    const totalWbTokens = uiState.selectedWbEntries.reduce((s, e) => s + (e.tokens || 0), 0);
+
+    return `
+      <!-- 目标对象选择（{{user}} 排第一） -->
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>1. 选择创作目标</span>
+          <span class="nnps-muted">${isUser ? '{{user}} 优先模式' : isAudit ? '排查冲突 + 压缩重复' : '支持分步与导出'}</span>
+        </div>
+        <div class="nnps-row">
+          <button class="nnps-pill ${uiState.targetType === 'user' ? 'active' : ''}" data-target="user">👤 {{user}} 人设</button>
+          <button class="nnps-pill ${uiState.targetType === 'char' ? 'active' : ''}" data-target="char">🎭 {{char}} 角色卡</button>
+          <button class="nnps-pill ${uiState.targetType === 'custom_char' ? 'active' : ''}" data-target="custom_char">💘 按我定制 Char</button>
+          <button class="nnps-pill ${uiState.targetType === 'world' ? 'active' : ''}" data-target="world">🌐 大世界/世界观卡</button>
+          <button class="nnps-pill ${uiState.targetType === 'audit' ? 'active' : ''}" data-target="audit">🩺 矛盾检查 & 瘦身</button>
+        </div>
+
+        ${!isAudit && uiState.targetType !== 'custom_char' ? `
+          <div class="nnps-row" style="margin-top:4px;">
+            <span class="nnps-muted">方式：</span>
+            <button class="nnps-pill ${uiState.actionMode === 'complete' ? 'active' : ''}" data-action="complete">✍️ 文本/关键词补全</button>
+            <button class="nnps-pill ${uiState.actionMode === 'optimize' ? 'active' : ''}" data-action="optimize">🛠️ 现有人设优化</button>
+            <button class="nnps-pill ${uiState.actionMode === 'random' ? 'active' : ''}" data-action="random">🎲 随机盲盒</button>
+          </div>
+        ` : ''}
+
+        ${isAudit ? `
+          <div class="nnps-row" style="margin-top:4px;">
+            <span class="nnps-muted">检查模式：</span>
+            <button class="nnps-pill ${uiState.auditMode === 'both' ? 'active' : ''}" data-auditmode="both">查矛盾 + 瘦身合并</button>
+            <button class="nnps-pill ${uiState.auditMode === 'check' ? 'active' : ''}" data-auditmode="check">仅查矛盾报告</button>
+            <button class="nnps-pill ${uiState.auditMode === 'compress' ? 'active' : ''}" data-auditmode="compress">仅去重压缩 Token</button>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- 模板、体量、人称、风味设置 -->
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>2. 模板、格式与风味</span></div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">输出格式</label>
+            <select class="nnps-select" id="nnps-format-sel">
+              <option value="yaml" ${store.prefs.format === 'yaml' ? 'selected' : ''}>纯 YAML 格式</option>
+              <option value="hybrid" ${store.prefs.format === 'hybrid' ? 'selected' : ''}>MD + YAML + XML 混排</option>
+            </select>
+          </div>
+          <div>
+            <label class="nnps-label">提示词组</label>
+            <select class="nnps-select" id="nnps-prompt-sel">
+              ${store.prompts.map(p => `<option value="${escHtml(p.id)}" ${store.activePromptId === p.id ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="nnps-label">{{user}} 人称锁定（防 AI 穿皮套）</label>
+            <select class="nnps-select" id="nnps-pronoun-sel">
+              <option value="{{user}}" ${store.prefs.userPronoun === '{{user}}' ? 'selected' : ''}>{{user}}（推荐默认）</option>
+              <option value="你" ${store.prefs.userPronoun === '你' ? 'selected' : ''}>你（第二人称）</option>
+              <option value="第三人称" ${store.prefs.userPronoun === '第三人称' ? 'selected' : ''}>第三人称（她/他/本名）</option>
+              <option value="第一人称" ${store.prefs.userPronoun === '第一人称' ? 'selected' : ''}>第一人称（我）</option>
+            </select>
+          </div>
+          ${(isCharLike || isWorld) ? `
+            <div>
+              <label class="nnps-label">角色指代模式（多人卡防串台）</label>
+              <select class="nnps-select" id="nnps-charref-sel">
+                <option value="single" ${store.prefs.charRefMode === 'single' ? 'selected' : ''}>单人卡（可用 {{char}} 或本名）</option>
+                <option value="multi" ${store.prefs.charRefMode === 'multi' ? 'selected' : ''}>多人卡/模拟器（禁用 {{char}}，全用本名）</option>
+              </select>
+            </div>
+          ` : isUser ? `
+            <div>
+              <label class="nnps-label">{{user}} 通用模板</label>
+              <select class="nnps-select" id="nnps-usertpl-sel">
+                <option value="user_detailed_yaml" ${uiState.selectedUserTemplate === 'user_detailed_yaml' ? 'selected' : ''}>通用详尽模板（含状态逻辑/社媒/红线）</option>
+                <option value="user_compact_yaml" ${uiState.selectedUserTemplate === 'user_compact_yaml' ? 'selected' : ''}>通用精简模板（低 Token 轻量版）</option>
+                <option value="user_extension" ${uiState.selectedUserTemplate === 'user_extension' ? 'selected' : ''}>专项扩展世界书条目</option>
+                ${store.customTemplates.map(t => `<option value="${escHtml(t.id)}" ${uiState.selectedUserTemplate === t.id ? 'selected' : ''}>自定义 · ${escHtml(t.name)}</option>`).join('')}
+              </select>
+            </div>
+          ` : `<div></div>`}
+        </div>
+
+        ${isCharLike ? `
+          <div class="nnps-grid-2">
+            <div>
+              <label class="nnps-label">角色卡详略体量</label>
+              <select class="nnps-select" id="nnps-chardepth-sel">
+                <option value="detailed" ${store.prefs.charDepth === 'detailed' ? 'selected' : ''}>完整详细版</option>
+                <option value="moderate" ${store.prefs.charDepth === 'moderate' ? 'selected' : ''}>适中标准版</option>
+                <option value="concise" ${store.prefs.charDepth === 'concise' ? 'selected' : ''}>精简紧凑版</option>
+              </select>
+            </div>
+            <div>
+              <label class="nnps-label">目标字数 / Token（选填）</label>
+              <input class="nnps-input" id="nnps-target-tokens" placeholder="留空按体量自动，例如 1500" value="${escHtml(store.prefs.targetTokens || '')}" />
+            </div>
+          </div>
+          <div>
+            <label class="nnps-label">需要生成的模块（先出主卡，再一键分步扩展世界书模块）</label>
+            <div class="nnps-row">
+              ${CHAR_MODULES.map(m => `
+                <button class="nnps-pill ${uiState.selectedCharModules.includes(m.id) ? 'active' : ''}" data-charmod="${m.id}">${escHtml(m.label)}</button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${isWorld ? `
+          <div>
+            <label class="nnps-label">大世界模块（先生成 &lt;核心&gt;，再一键逐个生成所选模块）</label>
+            <div class="nnps-row">
+              ${WORLD_MODULES.map(m => `
+                <button class="nnps-pill ${uiState.selectedWorldModules.includes(m.id) ? 'active' : ''}" data-worldmod="${m.id}">${escHtml(m.label)}</button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
+
+        ${!isAudit ? `
+          <div>
+            <label class="nnps-label">风味 / 虐 Char 基调（可多选或留空）</label>
+            <div class="nnps-row">
+              ${FLAVOR_OPTIONS.map(f => `
+                <button class="nnps-pill ${uiState.selectedFlavors.includes(f.id) ? 'active' : ''}" data-flavor="${f.id}">${escHtml(f.label)}</button>
+              `).join('')}
+              <input class="nnps-input" id="nnps-custom-flavor" style="max-width:190px;padding:5px 10px;" placeholder="自填风味，如：强强/追妻" value="${escHtml(uiState.customFlavor)}" />
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
+      <!-- 输入区（按模式动态切换） -->
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>3. 设定输入与参考</span>
+          <div class="nnps-row">
+            ${(uiState.actionMode === 'optimize' || isAudit) ? `
+              <button class="nnps-btn sm" id="nnps-load-cur-char">载入当前 Char</button>
+            ` : ''}
+          </div>
+        </div>
+
+        ${uiState.targetType === 'custom_char' ? `
+          <div>
+            <label class="nnps-label">选择你的 {{user}} 人设作为锚点（或直接下方粘贴）</label>
+            <select class="nnps-select" id="nnps-anchor-persona">
+              <option value="">— 手动粘贴或选择已有 {{user}} 人设 —</option>
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.anchorPersonaKey === p.key ? 'selected' : ''}>${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+            </select>
+          </div>
+          ${!uiState.anchorPersonaKey ? `
+            <textarea class="nnps-textarea" id="nnps-opt-source" placeholder="粘贴你的 {{user}} 人设（如果上方已选则自动读取）...">${escHtml(uiState.optimizeSourceText)}</textarea>
+          ` : ''}
+        ` : ''}
+
+        ${(uiState.actionMode === 'optimize' && uiState.targetType !== 'custom_char' && !isAudit) ? `
+          ${isUser && personas.length ? `
+            <div>
+              <label class="nnps-label">快速载入已有 {{user}} 人设</label>
+              <select class="nnps-select" id="nnps-load-user-sel">
+                <option value="">— 选择一个 {{user}} 填入下方 —</option>
+                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div>
+            <label class="nnps-label">待优化的设定原文</label>
+            <textarea class="nnps-textarea" id="nnps-opt-source" placeholder="粘贴现有设定，或从上方一键载入...">${escHtml(uiState.optimizeSourceText)}</textarea>
+          </div>
+        ` : ''}
+
+        ${isAudit ? `
+          ${personas.length ? `
+            <div>
+              <label class="nnps-label">快速载入 {{user}} 人设进行排查/瘦身</label>
+              <select class="nnps-select" id="nnps-load-audit-user">
+                <option value="">— 选择一个 {{user}} 填入下方 —</option>
+                ${personas.map(p => `<option value="${escHtml(p.key)}">${escHtml(p.name)}（约 ${p.tokens} tok）</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div>
+            <label class="nnps-label">待排查/瘦身的设定原文（也可在下方勾选多条世界书一起查）</label>
+            <textarea class="nnps-textarea" id="nnps-audit-source" placeholder="粘贴需要检查时间线/年龄/红线冲突或去重瘦身的设定文本...">${escHtml(uiState.auditSourceText)}</textarea>
+          </div>
+        ` : ''}
+
+        ${(uiState.actionMode === 'random' && !isAudit && uiState.targetType !== 'custom_char') ? `
+          <div class="nnps-grid-2">
+            <div>
+              <label class="nnps-label">性别倾向（留空=纯盲盒）</label>
+              <input class="nnps-input" id="nnps-rand-gender" placeholder="如：男 / 女 / 无性别" value="${escHtml(uiState.randomGender)}" />
+            </div>
+            <div>
+              <label class="nnps-label">时代 / 世界观（留空=随机）</label>
+              <input class="nnps-input" id="nnps-rand-era" placeholder="如：现代都市 / 西幻 / 校园 / 无限流" value="${escHtml(uiState.randomEra)}" />
+            </div>
+          </div>
+        ` : ''}
+
+        <div>
+          <label class="nnps-label">${isAudit ? '补充排查重点（选填）' : uiState.targetType === 'custom_char' ? '想定制的 Char 脑洞 / 职业 / 关系补充（选填）' : '关键词 / 灵感段落 / 优化要求'}</label>
+          <textarea class="nnps-textarea" id="nnps-user-input" placeholder="${isAudit ? '例如：重点检查年龄和职业时间线是否一致，保留所有红线...' : '输入几句灵感、性格关键词、雷点或想补充的方向...'}">${escHtml(uiState.userInputText)}</textarea>
+        </div>
+
+        <!-- 世界书参考选择器 -->
+        <div>
+          <div class="nnps-row" style="justify-content:space-between;">
+            <button class="nnps-btn sm" id="nnps-toggle-wb">
+              📚 参考世界书条目（已选 ${uiState.selectedWbEntries.length} 条 · 约 ${totalWbTokens} tok）${uiState.wbOpen ? '▲' : '▼'}
+            </button>
+            ${uiState.selectedWbEntries.length ? `<button class="nnps-btn sm danger" id="nnps-clear-wb">清空已选</button>` : ''}
+          </div>
+          ${uiState.wbOpen ? renderWbPicker() : ''}
+        </div>
+      </div>
+
+      <!-- 生成控制条与结果区 -->
+      <div class="nnps-card">
+        <div class="nnps-row" style="justify-content:space-between;">
+          <select class="nnps-select" id="nnps-quick-api" style="flex:1;min-width:170px;">
+            ${apiOptions}
+          </select>
+          <div class="nnps-row">
+            ${uiState.isGenerating
+              ? `<button class="nnps-btn danger" id="nnps-stop-btn">⏹ 停止生成</button>`
+              : `<button class="nnps-btn primary" id="nnps-gen-btn">✨ 开始生成</button>`
+            }
+          </div>
+        </div>
+
+        ${(isCharLike || isWorld) && uiState.generatedPack.length > 0 ? renderStepPackBar() : ''}
+
+        <div>
+          <div class="nnps-card-title" style="margin-bottom:6px;">
+            <span>生成结果（可直接编辑）</span>
+            <span class="nnps-badge accent">
+              约 ${estimateTokens(uiState.outputText)} tok
+              ${isAudit && uiState.auditBeforeTokens > 0 ? `（原 ${uiState.auditBeforeTokens} tok）` : ''}
+            </span>
+          </div>
+          <textarea class="nnps-textarea code" id="nnps-output" placeholder="生成的设定将实时显示在这里...">${escHtml(uiState.outputText)}</textarea>
+        </div>
+
+        <div class="nnps-row">
+          <button class="nnps-btn sm" id="nnps-copy-out">📋 复制</button>
+          <button class="nnps-btn sm" id="nnps-write-wb">📚 写入世界书</button>
+          <button class="nnps-btn sm" id="nnps-export-json">📦 导出 V3 JSON</button>
+          <button class="nnps-btn sm" id="nnps-export-png">🖼️ 合成 PNG 角色卡</button>
+          <button class="nnps-btn sm" id="nnps-save-his">💾 手动存历史</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderWbPicker() {
+    const filteredBooks = uiState.wbList.filter(b =>
+      !uiState.wbSearch || b.name.toLowerCase().includes(uiState.wbSearch.toLowerCase())
+    );
+    const activeEntries = uiState.wbActiveBook ? (uiState.wbEntriesCache[uiState.wbActiveBook] || []) : [];
+
+    return `
+      <div style="margin-top:8px;display:flex;flex-direction:column;gap:8px;">
+        <div class="nnps-row">
+          <input class="nnps-input" id="nnps-wb-search" style="flex:1;" placeholder="搜索世界书名称..." value="${escHtml(uiState.wbSearch)}" />
+          <button class="nnps-btn sm" id="nnps-wb-refresh">🔄 刷新</button>
+        </div>
+        <div class="nnps-grid-2">
+          <div>
+            <div class="nnps-label">世界书列表（优先当前角色/人设/收藏）</div>
+            <div class="nnps-wb-list">
+              ${!filteredBooks.length ? '<div class="nnps-muted" style="padding:8px;">未读取到世界书（需启用酒馆助手）</div>'
+                : filteredBooks.map(b => `
+                  <div class="nnps-wb-item ${uiState.wbActiveBook === b.name ? 'active' : ''}" data-pickbook="${escHtml(b.name)}">
+                    <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(b.name)}</span>
+                    <span>${b.badges.map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join(' ')}</span>
+                  </div>
+                `).join('')}
+            </div>
+          </div>
+          <div>
+            <div class="nnps-label">${uiState.wbActiveBook ? `条目：${escHtml(uiState.wbActiveBook)}` : '点击左侧世界书查看条目'}</div>
+            <div class="nnps-wb-list">
+              ${!uiState.wbActiveBook ? '<div class="nnps-muted" style="padding:8px;">请先选一本世界书</div>'
+                : !activeEntries.length ? '<div class="nnps-muted" style="padding:8px;">该世界书暂无条目</div>'
+                : activeEntries.map(en => {
+                  const checked = uiState.selectedWbEntries.some(x => x.book === uiState.wbActiveBook && String(x.uid) === String(en.uid));
+                  const tok = estimateTokens(en.content || '');
+                  return `
+                    <label class="nnps-wb-item ${checked ? 'active' : ''}">
+                      <span style="display:flex;align-items:center;gap:6px;min-width:0;">
+                        <input type="checkbox" data-wbentry="${escHtml(en.uid)}" ${checked ? 'checked' : ''} />
+                        <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(en.name || `条目#${en.uid}`)}</span>
+                      </span>
+                      <span class="nnps-badge">${tok}t</span>
+                    </label>
+                  `;
+                }).join('')}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderStepPackBar() {
+    const modDefs = uiState.targetType === 'world' ? WORLD_MODULES : CHAR_MODULES;
+    const chosenIds = uiState.targetType === 'world' ? uiState.selectedWorldModules : uiState.selectedCharModules;
+    const pendingMods = modDefs.filter(m =>
+      chosenIds.includes(m.id) &&
+      m.id !== 'main' && m.id !== 'core' &&
+      !uiState.generatedPack.some(p => p.id === m.id)
+    );
+
+    return `
+      <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:8px;">
+        <div class="nnps-row" style="justify-content:space-between;">
+          <span class="nnps-label" style="margin:0;">📦 已生成模块包（导出 JSON/PNG 会自动打包进角色世界书）</span>
+          <button class="nnps-btn sm" id="nnps-clear-pack">清空模块包</button>
+        </div>
+        <div class="nnps-row">
+          ${uiState.generatedPack.map((p, idx) => `
+            <button class="nnps-pill ${uiState.activePackIdx === idx ? 'active' : ''}" data-packidx="${idx}">
+              ${idx === 0 ? '⭐ ' : '📄 '}${escHtml(p.title)}
+            </button>
+          `).join('')}
+        </div>
+        ${pendingMods.length ? `
+          <div class="nnps-row">
+            <span class="nnps-muted">继续分步生成：</span>
+            ${pendingMods.map(m => `
+              <button class="nnps-btn sm" data-genmod="${m.id}" ${uiState.isGenerating ? 'disabled' : ''}>+ ${escHtml(m.label)}</button>
+            `).join('')}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  // ==================== Tab 2: 人设一览、红绿 Diff 与历史缓存 ====================
+
+  function renderPersonasTab() {
+    const personas = getUserPersonas();
+    return `
+      <div class="nnps-row">
+        <button class="nnps-pill ${uiState.personaSubTab === 'list' ? 'active' : ''}" data-psub="list">👤 {{user}} 人设一览 (${personas.length})</button>
+        <button class="nnps-pill ${uiState.personaSubTab === 'diff' ? 'active' : ''}" data-psub="diff">🔍 两人设红绿 Diff</button>
+        <button class="nnps-pill ${uiState.personaSubTab === 'history' ? 'active' : ''}" data-psub="history">🕒 生成历史缓存 (${historyList.length})</button>
+      </div>
+
+      ${uiState.personaSubTab === 'list' ? `
+        <div class="nnps-card">
+          <div class="nnps-card-title">
+            <span>点击展开查看人设详情，可一键送去优化、查矛盾或定制专属 Char</span>
+            <button class="nnps-btn sm" id="nnps-refresh-personas">🔄 刷新</button>
+          </div>
+          ${!personas.length ? '<div class="nnps-muted">未读取到 SillyTavern 中的 {{user}} 人设列表。</div>' : personas.map(p => {
+            const expanded = uiState.expandedPersonaKey === p.key;
+            const preview = (p.description || '').replace(/\s+/g, ' ').slice(0, 56);
+            return `
+              <div class="nnps-persona-item">
+                <div class="nnps-persona-head" data-expandp="${escHtml(p.key)}">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:700;font-size:13.5px;">
+                      ${escHtml(p.name)}
+                      ${p.isDefault ? '<span class="nnps-badge accent">当前默认</span>' : ''}
+                      <span class="nnps-badge">约 ${p.tokens} tok</span>
+                    </div>
+                    ${!expanded ? `<div class="nnps-muted" style="margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(preview || '（空白人设）')}</div>` : ''}
+                  </div>
+                  <span class="nnps-muted">${expanded ? '▲' : '▼'}</span>
+                </div>
+                ${expanded ? `
+                  <div class="nnps-persona-body">
+                    <pre class="nnps-pre">${escHtml(p.description || '（空白）')}</pre>
+                    <div class="nnps-row">
+                      <button class="nnps-btn sm primary" data-p-act="optimize" data-pkey="${escHtml(p.key)}">🛠️ 送去优化</button>
+                      <button class="nnps-btn sm" data-p-act="custom_char" data-pkey="${escHtml(p.key)}">💘 按此定制 Char</button>
+                      <button class="nnps-btn sm" data-p-act="audit" data-pkey="${escHtml(p.key)}">🩺 查矛盾/瘦身</button>
+                      <button class="nnps-btn sm" data-p-act="copy" data-pkey="${escHtml(p.key)}">📋 复制</button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('')}
+        </div>
+      ` : uiState.personaSubTab === 'diff' ? renderDiffSubTab(personas) : renderHistorySubTab()}
+    `;
+  }
+
+  function renderDiffSubTab(personas) {
+    const pA = personas.find(p => p.key === uiState.diffKeyA);
+    const pB = personas.find(p => p.key === uiState.diffKeyB);
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>纯本地行级红绿差异对比（零 API 消耗）</span></div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">基准人设 A（红色为 A 独有）</label>
+            <select class="nnps-select" id="nnps-diff-a">
+              <option value="">— 请选择人设 A —</option>
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyA === p.key ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="nnps-label">对比人设 B（绿色为 B 新增）</label>
+            <select class="nnps-select" id="nnps-diff-b">
+              <option value="">— 请选择人设 B —</option>
+              ${personas.map(p => `<option value="${escHtml(p.key)}" ${uiState.diffKeyB === p.key ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${pA && pB ? `
+          <div class="nnps-diff-box">${renderLineDiffHtml(pA.description, pB.description)}</div>
+        ` : '<div class="nnps-muted">请选择两份 {{user}} 人设，立即高亮展示差异文本。</div>'}
+      </div>
+    `;
+  }
+
+  function renderHistorySubTab() {
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>本地历史缓存（自动保留最近 ${MAX_HISTORY} 条 + 所有置顶项）</span>
+          ${historyList.length ? `<button class="nnps-btn sm danger" id="nnps-clear-his">清理非置顶</button>` : ''}
+        </div>
+        ${!historyList.length ? '<div class="nnps-muted">还没有生成记录，生成后会自动缓存到这里，误关页面也不怕丢～</div>'
+          : historyList.map(h => {
+            const snippet = (h.content || '').replace(/\s+/g, ' ').slice(0, 70);
+            return `
+              <div class="nnps-persona-item">
+                <div class="nnps-persona-head" style="cursor:default;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="font-weight:700;font-size:13px;">
+                      ${h.pinned ? '📌 ' : ''}${escHtml(h.title)}
+                      <span class="nnps-badge">${formatTime(h.createdAt)}</span>
+                      <span class="nnps-badge accent">约 ${estimateTokens(h.content)} tok</span>
+                      ${h.modules && h.modules.length > 1 ? `<span class="nnps-badge">含 ${h.modules.length} 模块</span>` : ''}
+                    </div>
+                    <div class="nnps-muted" style="margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(snippet)}</div>
+                  </div>
+                </div>
+                <div class="nnps-row" style="padding:0 12px 10px;">
+                  <button class="nnps-btn sm primary" data-his-load="${escHtml(h.id)}">↩️ 载入编辑器</button>
+                  <button class="nnps-btn sm" data-his-copy="${escHtml(h.id)}">📋 复制</button>
+                  <button class="nnps-btn sm" data-his-pin="${escHtml(h.id)}">${h.pinned ? '取消置顶' : '📌 置顶'}</button>
+                  <button class="nnps-btn sm danger" data-his-del="${escHtml(h.id)}">删除</button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+      </div>
+    `;
+  }
+
+  // ==================== Tab 3: 模板、API、外观与备份 ====================
+
+  function renderSettingsTab() {
+    return `
+      <div class="nnps-row">
+        <button class="nnps-pill ${uiState.settingsSubTab === 'api' ? 'active' : ''}" data-ssub="api">🔌 主/副 API</button>
+        <button class="nnps-pill ${uiState.settingsSubTab === 'prompts' ? 'active' : ''}" data-ssub="prompts">📝 提示词与模板</button>
+        <button class="nnps-pill ${uiState.settingsSubTab === 'appearance' ? 'active' : ''}" data-ssub="appearance">🎨 外观与悬浮球</button>
+        <button class="nnps-pill ${uiState.settingsSubTab === 'backup' ? 'active' : ''}" data-ssub="backup">💾 导入与导出</button>
+      </div>
+
+      ${uiState.settingsSubTab === 'api' ? renderApiSettings()
+        : uiState.settingsSubTab === 'prompts' ? renderPromptSettings()
+        : uiState.settingsSubTab === 'appearance' ? renderAppearanceSettings()
+        : renderBackupSettings()}
+    `;
+  }
+
+  function renderApiSettings() {
+    const editing = store.customApis.find(a => a.id === uiState.editingApiId) || {
+      id: '', name: '', baseUrl: '', apiKey: '', model: '', temperature: '0.85', maxTokens: '4096'
+    };
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>生成引擎设置</span></div>
+        <div class="nnps-row">
+          <label class="nnps-row" style="cursor:pointer;">
+            <input type="checkbox" id="nnps-stream-chk" ${store.streamEnabled ? 'checked' : ''} />
+            <span>启用流式输出（边生成边显示）</span>
+          </label>
+        </div>
+        <div class="nnps-muted">酒馆主 API 通过 TavernHelper.generateRaw 静默调用，不污染当前聊天记录；也可以下方添加多个 OpenAI 兼容副 API 随时切换。</div>
+      </div>
+
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>已保存的自定义副 API (${store.customApis.length})</span>
+          <button class="nnps-btn sm" id="nnps-new-api-btn">+ 新建配置</button>
+        </div>
+        ${store.customApis.length ? store.customApis.map(p => `
+          <div class="nnps-wb-item ${store.activeCustomApiId === p.id && store.apiMode === 'custom' ? 'active' : ''}" style="border:1px solid var(--nnps-border);">
+            <div style="min-width:0;flex:1;">
+              <div style="font-weight:700;">${escHtml(p.name || '未命名 API')} <span class="nnps-badge">${escHtml(p.model)}</span></div>
+              <div class="nnps-muted" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(p.baseUrl)}</div>
+            </div>
+            <div class="nnps-row">
+              <button class="nnps-btn sm" data-api-use="${escHtml(p.id)}">使用</button>
+              <button class="nnps-btn sm" data-api-edit="${escHtml(p.id)}">编辑</button>
+              <button class="nnps-btn sm danger" data-api-del="${escHtml(p.id)}">删除</button>
+            </div>
+          </div>
+        `).join('') : '<div class="nnps-muted">暂无副 API，可在下方添加。</div>'}
+      </div>
+
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>${editing.id ? '编辑副 API' : '添加副 API（OpenAI 兼容）'}</span></div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">配置名称</label>
+            <input class="nnps-input" id="nnps-api-name" placeholder="例如：主力反代 / 备用模型" value="${escHtml(editing.name)}" />
+          </div>
+          <div>
+            <label class="nnps-label">Base URL（含 /v1）</label>
+            <input class="nnps-input" id="nnps-api-url" placeholder="https://api.example.com/v1" value="${escHtml(editing.baseUrl)}" />
+          </div>
+          <div>
+            <label class="nnps-label">API Key</label>
+            <input class="nnps-input" type="password" id="nnps-api-key" placeholder="sk-..." value="${escHtml(editing.apiKey)}" />
+          </div>
+          <div>
+            <label class="nnps-label">模型名称</label>
+            <div class="nnps-row" style="flex-wrap:nowrap;">
+              <input class="nnps-input" id="nnps-api-model" placeholder="手动填写或点右侧拉取" value="${escHtml(editing.model)}" />
+              <button class="nnps-btn sm" id="nnps-fetch-models">拉取</button>
+            </div>
+          </div>
+          <div>
+            <label class="nnps-label">Temperature</label>
+            <input class="nnps-input" id="nnps-api-temp" value="${escHtml(editing.temperature ?? '0.85')}" />
+          </div>
+          <div>
+            <label class="nnps-label">Max Tokens</label>
+            <input class="nnps-input" id="nnps-api-maxtok" value="${escHtml(editing.maxTokens ?? '4096')}" />
+          </div>
+        </div>
+        <div id="nnps-model-picker-wrap"></div>
+        <div class="nnps-row">
+          <button class="nnps-btn primary" id="nnps-save-api-btn">💾 保存副 API</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderPromptSettings() {
+    const curPrompt = store.prompts.find(p => p.id === uiState.editingPromptId) || store.prompts[0];
+    const tplMap = [
+      { key: 'user_detailed_yaml', label: '{{user}} 通用详尽模板' },
+      { key: 'user_compact_yaml', label: '{{user}} 通用精简模板' },
+      { key: 'char_card_yaml', label: '{{char}} 角色卡模板' },
+      { key: 'grand_world_xml', label: '大世界 <核心> 模板' },
+      { key: 'hybrid_guide', label: 'MD+YAML+XML 混排规则' }
+    ];
+    const isCustomTpl = store.customTemplates.some(t => t.id === uiState.editingTemplateKey);
+    const curTplObj = isCustomTpl ? store.customTemplates.find(t => t.id === uiState.editingTemplateKey) : null;
+    const curTplContent = isCustomTpl ? (curTplObj?.content || '') : (store.templates[uiState.editingTemplateKey] || '');
+
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>提示词组管理（支持多组保存 + 一键恢复默认）</span>
+          <button class="nnps-btn sm" id="nnps-new-prompt-btn">+ 新建提示词组</button>
+        </div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">选择要编辑的提示词组</label>
+            <select class="nnps-select" id="nnps-edit-prompt-sel">
+              ${store.prompts.map(p => `<option value="${escHtml(p.id)}" ${curPrompt && p.id === curPrompt.id ? 'selected' : ''}>${escHtml(p.name)}</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <label class="nnps-label">提示词组名称</label>
+            <input class="nnps-input" id="nnps-edit-prompt-name" value="${escHtml(curPrompt ? curPrompt.name : '')}" />
+          </div>
+        </div>
+        <textarea class="nnps-textarea code" style="min-height:150px;" id="nnps-edit-prompt-body">${escHtml(curPrompt ? curPrompt.systemPrompt : '')}</textarea>
+        <div class="nnps-row">
+          <button class="nnps-btn primary sm" id="nnps-save-prompt-btn">💾 保存提示词</button>
+          <button class="nnps-btn sm" id="nnps-reset-prompt-btn">↩️ 恢复默认提示词</button>
+          ${curPrompt && !curPrompt.builtin ? `<button class="nnps-btn sm danger" id="nnps-del-prompt-btn">删除此组</button>` : ''}
+        </div>
+      </div>
+
+      <div class="nnps-card">
+        <div class="nnps-card-title">
+          <span>通用人设模板编辑器（内置可改 + 可新增自定义模板）</span>
+          <button class="nnps-btn sm" id="nnps-new-tpl-btn">+ 新建自定义模板</button>
+        </div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">选择模板</label>
+            <select class="nnps-select" id="nnps-edit-tpl-sel">
+              ${tplMap.map(t => `<option value="${t.key}" ${uiState.editingTemplateKey === t.key ? 'selected' : ''}>${escHtml(t.label)}</option>`).join('')}
+              ${store.customTemplates.map(t => `<option value="${escHtml(t.id)}" ${uiState.editingTemplateKey === t.id ? 'selected' : ''}>自定义 · ${escHtml(t.name)}</option>`).join('')}
+            </select>
+          </div>
+          ${isCustomTpl ? `
+            <div>
+              <label class="nnps-label">自定义模板名称</label>
+              <input class="nnps-input" id="nnps-edit-tpl-name" value="${escHtml(curTplObj?.name || '')}" />
+            </div>
+          ` : '<div class="nnps-muted" style="align-self:end;padding-bottom:8px;">内置模板全部为纯净通用字段，修改后也可随时恢复默认。</div>'}
+        </div>
+        <textarea class="nnps-textarea code" style="min-height:170px;" id="nnps-edit-tpl-body">${escHtml(curTplContent)}</textarea>
+        <div class="nnps-row">
+          <button class="nnps-btn primary sm" id="nnps-save-tpl-btn">💾 保存模板</button>
+          ${!isCustomTpl ? `<button class="nnps-btn sm" id="nnps-reset-tpl-btn">↩️ 恢复该模板默认</button>`
+            : `<button class="nnps-btn sm danger" id="nnps-del-tpl-btn">删除此模板</button>`}
+        </div>
+      </div>
+    `;
+  }
+
+  function renderAppearanceSettings() {
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>主题与自定义毛玻璃</span></div>
+        <div class="nnps-row">
+          <button class="nnps-pill ${store.theme === 'glass-dark' ? 'active' : ''}" data-settheme="glass-dark">🫧 液态毛玻璃</button>
+          <button class="nnps-pill ${store.theme === 'dark' ? 'active' : ''}" data-settheme="dark">🌙 纯黑夜间</button>
+          <button class="nnps-pill ${store.theme === 'light' ? 'active' : ''}" data-settheme="light">☀️ 纸书日间</button>
+        </div>
+        ${store.theme === 'glass-dark' ? `
+          <div class="nnps-grid-2">
+            <div>
+              <label class="nnps-label">毛玻璃不透明度：<span id="nnps-op-val">${Math.round((store.glassOpacity ?? 0.72) * 100)}%</span></label>
+              <input type="range" id="nnps-op-range" min="0.2" max="0.95" step="0.02" value="${store.glassOpacity ?? 0.72}" style="width:100%;" />
+            </div>
+            <div>
+              <label class="nnps-label">毛玻璃模糊度：<span id="nnps-blur-val">${store.glassBlur ?? 18}px</span></label>
+              <input type="range" id="nnps-blur-range" min="0" max="36" step="1" value="${store.glassBlur ?? 18}" style="width:100%;" />
+            </div>
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>插件入口设置</span></div>
+        <label class="nnps-row" style="cursor:pointer;">
+          <input type="checkbox" id="nnps-chk-fab" ${store.showFab ? 'checked' : ''} />
+          <span>显示可拖拽贴边悬浮球</span>
+        </label>
+        <label class="nnps-row" style="cursor:pointer;">
+          <input type="checkbox" id="nnps-chk-ext" ${store.showExtMenu ? 'checked' : ''} />
+          <span>在酒馆扩展菜单中显示入口</span>
+        </label>
+        <div class="nnps-row">
+          <button class="nnps-btn sm" id="nnps-reset-fab">重置悬浮球位置</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderBackupSettings() {
+    return `
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>导出配置与模板（支持手机端文本备份）</span></div>
+        <label class="nnps-row" style="cursor:pointer;">
+          <input type="checkbox" id="nnps-chk-export-key" ${uiState.includeApiKeyInBackup ? 'checked' : ''} />
+          <span>导出时包含副 API Key（分享给他人时请不要勾选）</span>
+        </label>
+        <div class="nnps-row">
+          <button class="nnps-btn primary sm" id="nnps-export-cfg-file">📥 导出配置 JSON 文件</button>
+          <button class="nnps-btn sm" id="nnps-export-cfg-copy">📋 复制配置文本（手机推荐）</button>
+        </div>
+      </div>
+
+      <div class="nnps-card">
+        <div class="nnps-card-title"><span>导入配置与模板</span></div>
+        <div class="nnps-row">
+          <input type="file" id="nnps-import-cfg-file" accept=".json,application/json,text/plain" style="display:none;" />
+          <button class="nnps-btn sm" id="nnps-import-cfg-btn">📤 选择 JSON 文件导入</button>
+        </div>
+        <div>
+          <label class="nnps-label">或直接粘贴配置 JSON 文本：</label>
+          <textarea class="nnps-textarea" id="nnps-import-cfg-text" placeholder="粘贴之前导出的配置 JSON 文本..."></textarea>
+        </div>
+        <div class="nnps-row">
+          <button class="nnps-btn primary sm" id="nnps-import-cfg-apply">✅ 应用粘贴的配置</button>
+        </div>
+      </div>
+    `;
+  }
+
+  // ==================== 子弹窗：写入世界书 & 导出 V3 JSON / PNG ====================
+
+  async function openWriteWorldbookDialog() {
+    if (!uiState.outputText.trim()) return showToast('当前还没有可写入的设定内容', 'error');
+    if (!uiState.wbLoaded) {
+      uiState.wbList = await listWorldbooksPrioritized();
+      uiState.wbLoaded = true;
+    }
+    if (!uiState.wbList.length) return showToast('未读取到世界书列表（需启用酒馆助手）', 'error');
+
+    const mask = DOC.createElement('div');
+    mask.className = 'nnps-subdialog-mask';
+    const selectedBooks = new Set(uiState.wbList[0] ? [uiState.wbList[0].name] : []);
+    let writeMode = 'create'; // create | update
+    let targetUid = '';
+    let firstBookEntries = [];
+
+    const loadFirstEntries = async () => {
+      const first = [...selectedBooks][0];
+      if (!first) { firstBookEntries = []; return; }
+      firstBookEntries = await fetchWorldbookEntries(first);
+    };
+    await loadFirstEntries();
+
+    const defaultTitle = (uiState.generatedPack[uiState.activePackIdx]?.title) || '新建设定条目';
+
+    const renderDlg = () => {
+      mask.innerHTML = `
+        <div class="nnps-subdialog">
+          <div class="nnps-card-title">
+            <span>📚 写入世界书（支持同时写入多本）</span>
+            <button class="nnps-btn sm" id="nnps-dlg-close">✕</button>
+          </div>
+          <div>
+            <label class="nnps-label">勾选目标世界书（可多选）</label>
+            <div class="nnps-wb-list" style="max-height:140px;">
+              ${uiState.wbList.map(b => `
+                <label class="nnps-wb-item ${selectedBooks.has(b.name) ? 'active' : ''}">
+                  <span style="display:flex;align-items:center;gap:6px;">
+                    <input type="checkbox" data-dlgbook="${escHtml(b.name)}" ${selectedBooks.has(b.name) ? 'checked' : ''} />
+                    <span>${escHtml(b.name)}</span>
+                  </span>
+                  <span>${b.badges.map(bg => `<span class="nnps-badge accent">${escHtml(bg)}</span>`).join(' ')}</span>
+                </label>
+              `).join('')}
+            </div>
+          </div>
+          <div class="nnps-row">
+            <button class="nnps-pill ${writeMode === 'create' ? 'active' : ''}" data-dlgmode="create">➕ 新建条目</button>
+            <button class="nnps-pill ${writeMode === 'update' ? 'active' : ''}" data-dlgmode="update">🔄 更新已有条目（仅首本）</button>
+          </div>
+          ${writeMode === 'update' ? `
+            <div>
+              <label class="nnps-label">选择要覆盖的条目</label>
+              <select class="nnps-select" id="nnps-dlg-uid">
+                ${firstBookEntries.map(e => `<option value="${escHtml(e.uid)}" ${String(targetUid) === String(e.uid) ? 'selected' : ''}>${escHtml(e.name || `条目#${e.uid}`)}</option>`).join('')}
+              </select>
+            </div>
+          ` : ''}
+          <div class="nnps-grid-2">
+            <div>
+              <label class="nnps-label">条目标题</label>
+              <input class="nnps-input" id="nnps-dlg-title" value="${escHtml(defaultTitle)}" />
+            </div>
+            <div>
+              <label class="nnps-label">触发方式</label>
+              <select class="nnps-select" id="nnps-dlg-light">
+                <option value="blue">🔵 蓝灯（常驻生效）</option>
+                <option value="green">🟢 绿灯（关键词触发）</option>
+              </select>
+            </div>
+          </div>
+          <div>
+            <label class="nnps-label">触发关键词（逗号分隔，绿灯时生效）</label>
+            <input class="nnps-input" id="nnps-dlg-keys" placeholder="例如：角色名, 昵称" />
+          </div>
+          <div class="nnps-row" style="justify-content:flex-end;">
+            <button class="nnps-btn sm" id="nnps-dlg-cancel">取消</button>
+            <button class="nnps-btn sm primary" id="nnps-dlg-ok">确认写入 (${selectedBooks.size} 本)</button>
+          </div>
+        </div>
+      `;
+
+      mask.querySelector('#nnps-dlg-close').onclick = () => mask.remove();
+      mask.querySelector('#nnps-dlg-cancel').onclick = () => mask.remove();
+      mask.querySelectorAll('[data-dlgbook]').forEach(chk => {
+        chk.onchange = async () => {
+          const bn = chk.getAttribute('data-dlgbook');
+          if (chk.checked) selectedBooks.add(bn); else selectedBooks.delete(bn);
+          await loadFirstEntries();
+          renderDlg();
+        };
+      });
+      mask.querySelectorAll('[data-dlgmode]').forEach(btn => {
+        btn.onclick = () => { writeMode = btn.getAttribute('data-dlgmode'); renderDlg(); };
+      });
+      const uidSel = mask.querySelector('#nnps-dlg-uid');
+      if (uidSel) uidSel.onchange = () => { targetUid = uidSel.value; };
+
+      mask.querySelector('#nnps-dlg-ok').onclick = async () => {
+        if (!selectedBooks.size) return showToast('请至少勾选一本世界书', 'error');
+        const title = mask.querySelector('#nnps-dlg-title').value.trim() || '新建设定条目';
+        const light = mask.querySelector('#nnps-dlg-light').value;
+        const keys = mask.querySelector('#nnps-dlg-keys').value;
+        const books = [...selectedBooks];
+        try {
+          for (let i = 0; i < books.length; i++) {
+            await writeEntryToWorldbook(books[i], {
+              mode: (writeMode === 'update' && i === 0) ? 'update' : 'create',
+              targetUid: (writeMode === 'update' && i === 0) ? (uidSel ? uidSel.value : targetUid) : '',
+              title,
+              light,
+              keys,
+              content: uiState.outputText
+            });
+          }
+          showToast(`已成功写入 ${books.length} 本世界书`, 'success');
+          mask.remove();
+        } catch (err) {
+          showToast(err.message || '写入失败', 'error');
+        }
+      };
+    };
+
+    overlayEl.appendChild(mask);
+    renderDlg();
+  }
+
+  function openCardExportDialog(exportType) {
+    if (!uiState.outputText.trim() && !uiState.generatedPack.length) {
+      return showToast('请先生成设定再导出角色卡', 'error');
+    }
+    const mainDesc = uiState.generatedPack.length ? uiState.generatedPack[0].content : uiState.outputText;
+    const extraMods = uiState.generatedPack.length > 1 ? uiState.generatedPack.slice(1) : [];
+
+    const mask = DOC.createElement('div');
+    mask.className = 'nnps-subdialog-mask';
+    mask.innerHTML = `
+      <div class="nnps-subdialog">
+        <div class="nnps-card-title">
+          <span>${exportType === 'png' ? '🖼️ 合成 SillyTavern V3 PNG 角色卡' : '📦 导出 SillyTavern V3 JSON 角色卡'}</span>
+          <button class="nnps-btn sm" id="nnps-exp-close">✕</button>
+        </div>
+        <div class="nnps-muted">
+          主卡将使用当前设定${extraMods.length ? `，并自动附带已生成的 ${extraMods.length} 个世界书模块` : ''}。以下信息均为选填：
+        </div>
+        <div class="nnps-grid-2">
+          <div>
+            <label class="nnps-label">角色卡名称</label>
+            <input class="nnps-input" id="nnps-exp-name" placeholder="例如：原创角色名" />
+          </div>
+          <div>
+            <label class="nnps-label">作者名（选填）</label>
+            <input class="nnps-input" id="nnps-exp-creator" placeholder="留空也可以" />
+          </div>
+        </div>
+        <div>
+          <label class="nnps-label">开场白 first_mes（选填）</label>
+          <textarea class="nnps-textarea" style="min-height:70px;" id="nnps-exp-first" placeholder="可留空，导入酒馆后再写开场白"></textarea>
+        </div>
+        ${exportType === 'png' ? `
+          <div>
+            <label class="nnps-label">选择角色封面图（支持 PNG / JPG / WEBP，纯本地合成）</label>
+            <input type="file" id="nnps-exp-img" accept="image/*" class="nnps-input" />
+          </div>
+        ` : ''}
+        <div class="nnps-row" style="justify-content:flex-end;">
+          <button class="nnps-btn sm" id="nnps-exp-cancel">取消</button>
+          ${exportType === 'json' ? `<button class="nnps-btn sm" id="nnps-exp-copyjson">📋 复制 JSON</button>` : ''}
+          <button class="nnps-btn sm primary" id="nnps-exp-go">${exportType === 'png' ? '✨ 合成并下载 PNG' : '📥 下载 JSON'}</button>
+        </div>
+      </div>
+    `;
+
+    mask.querySelector('#nnps-exp-close').onclick = () => mask.remove();
+    mask.querySelector('#nnps-exp-cancel').onclick = () => mask.remove();
+
+    const makeCardObj = () => buildV3CharacterCard({
+      name: mask.querySelector('#nnps-exp-name').value.trim() || '未命名角色',
+      creator: mask.querySelector('#nnps-exp-creator').value.trim(),
+      firstMes: mask.querySelector('#nnps-exp-first').value,
+      description: mainDesc,
+      modules: extraMods
+    });
+
+    const copyBtn = mask.querySelector('#nnps-exp-copyjson');
+    if (copyBtn) {
+      copyBtn.onclick = async () => {
+        const ok = await copyText(JSON.stringify(makeCardObj(), null, 2));
+        showToast(ok ? 'V3 JSON 已复制到剪贴板' : '复制失败', ok ? 'success' : 'error');
+      };
+    }
+
+    mask.querySelector('#nnps-exp-go').onclick = async () => {
+      const cardObj = makeCardObj();
+      const safeFile = cardObj.name.replace(/[\\/:*?"<>|]/g, '_') || 'character';
+      if (exportType === 'json') {
+        const blob = new Blob([JSON.stringify(cardObj, null, 2)], { type: 'application/json;charset=utf-8' });
+        downloadBlob(blob, `${safeFile}_v3.json`);
+        showToast('V3 JSON 角色卡已导出', 'success');
+        mask.remove();
+      } else {
+        const fileInput = mask.querySelector('#nnps-exp-img');
+        const imgFile = fileInput && fileInput.files && fileInput.files[0];
+        if (!imgFile) return showToast('请先选择一张角色封面图', 'error');
+        try {
+          const pngBytes = await fileToPngBytes(imgFile);
+          const pngBlob = injectCharaChunksIntoPng(pngBytes, cardObj);
+          downloadBlob(pngBlob, `${safeFile}_card.png`);
+          showToast('PNG 角色卡合成成功！', 'success');
+          mask.remove();
+        } catch (err) {
+          showToast('PNG 合成失败：' + (err.message || err), 'error');
+        }
+      }
+    };
+
+    overlayEl.appendChild(mask);
+  }
+
+  // ==================== 事件绑定 ====================
+
+  function bindModalEvents(modal) {
+    modal.querySelector('#nnps-close-btn').onclick = closeModal;
+    modal.querySelector('#nnps-quick-theme').onclick = () => {
+      const order = ['glass-dark', 'dark', 'light'];
+      store.theme = order[(order.indexOf(store.theme) + 1) % order.length];
+      saveStore();
+      applyThemeVars();
+      renderModal();
+    };
+    modal.querySelectorAll('.nnps-tab').forEach(btn => {
+      btn.onclick = () => {
+        uiState.activeTab = btn.getAttribute('data-tab');
+        renderModal();
+      };
+    });
+
+    if (uiState.activeTab === 'generate') bindGenerateEvents(modal);
+    else if (uiState.activeTab === 'personas') bindPersonasEvents(modal);
+    else bindSettingsEvents(modal);
+  }
+
+  function bindGenerateEvents(modal) {
+    modal.querySelectorAll('[data-target]').forEach(btn => {
+      btn.onclick = () => {
+        uiState.targetType = btn.getAttribute('data-target');
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-action]').forEach(btn => {
+      btn.onclick = () => {
+        uiState.actionMode = btn.getAttribute('data-action');
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-auditmode]').forEach(btn => {
+      btn.onclick = () => {
+        uiState.auditMode = btn.getAttribute('data-auditmode');
+        renderModal();
+      };
+    });
+
+    const fmtSel = modal.querySelector('#nnps-format-sel');
+    if (fmtSel) fmtSel.onchange = () => { store.prefs.format = fmtSel.value; saveStore(); };
+
+    const promptSel = modal.querySelector('#nnps-prompt-sel');
+    if (promptSel) promptSel.onchange = () => { store.activePromptId = promptSel.value; saveStore(); };
+
+    const proSel = modal.querySelector('#nnps-pronoun-sel');
+    if (proSel) proSel.onchange = () => { store.prefs.userPronoun = proSel.value; saveStore(); };
+
+    const charRefSel = modal.querySelector('#nnps-charref-sel');
+    if (charRefSel) charRefSel.onchange = () => { store.prefs.charRefMode = charRefSel.value; saveStore(); };
+
+    const userTplSel = modal.querySelector('#nnps-usertpl-sel');
+    if (userTplSel) userTplSel.onchange = () => {
+      uiState.selectedUserTemplate = userTplSel.value;
+      store.prefs.userTemplateKey = userTplSel.value;
+      saveStore();
+    };
+
+    const depthSel = modal.querySelector('#nnps-chardepth-sel');
+    if (depthSel) depthSel.onchange = () => { store.prefs.charDepth = depthSel.value; saveStore(); };
+
+    const tokIn = modal.querySelector('#nnps-target-tokens');
+    if (tokIn) tokIn.oninput = () => { store.prefs.targetTokens = tokIn.value; saveStore(); };
+
+    modal.querySelectorAll('[data-charmod]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-charmod');
+        if (id === 'main') return;
+        const idx = uiState.selectedCharModules.indexOf(id);
+        if (idx >= 0) uiState.selectedCharModules.splice(idx, 1);
+        else uiState.selectedCharModules.push(id);
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-worldmod]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-worldmod');
+        if (id === 'core') return;
+        const idx = uiState.selectedWorldModules.indexOf(id);
+        if (idx >= 0) uiState.selectedWorldModules.splice(idx, 1);
+        else uiState.selectedWorldModules.push(id);
+        renderModal();
+      };
+    });
+
+    modal.querySelectorAll('[data-flavor]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-flavor');
+        const idx = uiState.selectedFlavors.indexOf(id);
+        if (idx >= 0) uiState.selectedFlavors.splice(idx, 1);
+        else uiState.selectedFlavors.push(id);
+        renderModal();
+      };
+    });
+
+    const cfIn = modal.querySelector('#nnps-custom-flavor');
+    if (cfIn) cfIn.oninput = () => { uiState.customFlavor = cfIn.value; };
+
+    const anchorSel = modal.querySelector('#nnps-anchor-persona');
+    if (anchorSel) anchorSel.onchange = () => { uiState.anchorPersonaKey = anchorSel.value; renderModal(); };
+
+    const loadUserSel = modal.querySelector('#nnps-load-user-sel');
+    if (loadUserSel) loadUserSel.onchange = () => {
+      const p = getUserPersonas().find(x => x.key === loadUserSel.value);
+      if (p) { uiState.optimizeSourceText = p.description; renderModal(); }
+    };
+
+    const loadAuditUser = modal.querySelector('#nnps-load-audit-user');
+    if (loadAuditUser) loadAuditUser.onchange = () => {
+      const p = getUserPersonas().find(x => x.key === loadAuditUser.value);
+      if (p) { uiState.auditSourceText = p.description; renderModal(); }
+    };
+
+    const loadCurCharBtn = modal.querySelector('#nnps-load-cur-char');
+    if (loadCurCharBtn) loadCurCharBtn.onclick = () => {
+      const ch = getCurrentCharacterInfo();
+      if (!ch) return showToast('当前未打开角色卡', 'error');
+      const combined = [ch.description, ch.personality, ch.scenario].filter(Boolean).join('\n\n');
+      if (uiState.targetType === 'audit') uiState.auditSourceText = combined;
+      else uiState.optimizeSourceText = combined;
+      showToast(`已载入当前角色：${ch.name}`, 'success');
+      renderModal();
+    };
+
+    const optTa = modal.querySelector('#nnps-opt-source');
+    if (optTa) optTa.oninput = () => { uiState.optimizeSourceText = optTa.value; };
+
+    const auditTa = modal.querySelector('#nnps-audit-source');
+    if (auditTa) auditTa.oninput = () => { uiState.auditSourceText = auditTa.value; };
+
+    const rg = modal.querySelector('#nnps-rand-gender');
+    if (rg) rg.oninput = () => { uiState.randomGender = rg.value; };
+
+    const re = modal.querySelector('#nnps-rand-era');
+    if (re) re.oninput = () => { uiState.randomEra = re.value; };
+
+    const uiTa = modal.querySelector('#nnps-user-input');
+    if (uiTa) uiTa.oninput = () => { uiState.userInputText = uiTa.value; };
+
+    const outTa = modal.querySelector('#nnps-output');
+    if (outTa) outTa.oninput = () => {
+      uiState.outputText = outTa.value;
+      if (uiState.activePackIdx >= 0 && uiState.generatedPack[uiState.activePackIdx]) {
+        uiState.generatedPack[uiState.activePackIdx].content = outTa.value;
+      }
+    };
+
+    // 世界书参考选择器
+    const toggleWb = modal.querySelector('#nnps-toggle-wb');
+    if (toggleWb) toggleWb.onclick = async () => {
+      uiState.wbOpen = !uiState.wbOpen;
+      if (uiState.wbOpen && !uiState.wbLoaded) {
+        uiState.wbList = await listWorldbooksPrioritized();
+        uiState.wbLoaded = true;
+      }
+      renderModal();
+    };
+    const clearWb = modal.querySelector('#nnps-clear-wb');
+    if (clearWb) clearWb.onclick = () => { uiState.selectedWbEntries = []; renderModal(); };
+
+    const wbSearch = modal.querySelector('#nnps-wb-search');
+    if (wbSearch) wbSearch.oninput = () => { uiState.wbSearch = wbSearch.value; renderModal(); };
+
+    const wbRef = modal.querySelector('#nnps-wb-refresh');
+    if (wbRef) wbRef.onclick = async () => {
+      uiState.wbList = await listWorldbooksPrioritized();
+      uiState.wbEntriesCache = {};
+      uiState.wbLoaded = true;
+      renderModal();
+    };
+    modal.querySelectorAll('[data-pickbook]').forEach(el => {
+      el.onclick = async () => {
+        const bn = el.getAttribute('data-pickbook');
+        uiState.wbActiveBook = bn;
+        if (!uiState.wbEntriesCache[bn]) {
+          uiState.wbEntriesCache[bn] = await fetchWorldbookEntries(bn);
+        }
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-wbentry]').forEach(chk => {
+      chk.onchange = () => {
+        const uid = chk.getAttribute('data-wbentry');
+        const entries = uiState.wbEntriesCache[uiState.wbActiveBook] || [];
+        const en = entries.find(x => String(x.uid) === String(uid));
+        if (!en) return;
+        const idx = uiState.selectedWbEntries.findIndex(x => x.book === uiState.wbActiveBook && String(x.uid) === String(uid));
+        if (chk.checked && idx < 0) {
+          uiState.selectedWbEntries.push({
+            book: uiState.wbActiveBook,
+            uid: en.uid,
+            name: en.name || `条目#${en.uid}`,
+            content: en.content || '',
+            tokens: estimateTokens(en.content || '')
+          });
+        } else if (!chk.checked && idx >= 0) {
+          uiState.selectedWbEntries.splice(idx, 1);
+        }
+        renderModal();
+      };
+    });
+
+    // API 快速切换
+    const quickApi = modal.querySelector('#nnps-quick-api');
+    if (quickApi) quickApi.onchange = () => {
+      const val = quickApi.value;
+      if (val === 'main') {
+        store.apiMode = 'main';
+      } else if (val.startsWith('custom:')) {
+        store.apiMode = 'custom';
+        store.activeCustomApiId = val.slice(7);
+      }
+      saveStore();
+    };
+
+    // 生成 & 停止
+    const genBtn = modal.querySelector('#nnps-gen-btn');
+    if (genBtn) genBtn.onclick = () => runGeneration(null);
+
+    const stopBtn = modal.querySelector('#nnps-stop-btn');
+    if (stopBtn) stopBtn.onclick = () => {
+      stopCurrentGeneration();
+      uiState.isGenerating = false;
+      showToast('已停止生成');
+      renderModal();
+    };
+
+    // 分步模块切换 & 继续生成
+    modal.querySelectorAll('[data-packidx]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = Number(btn.getAttribute('data-packidx'));
+        if (uiState.generatedPack[idx]) {
+          uiState.activePackIdx = idx;
+          uiState.outputText = uiState.generatedPack[idx].content;
+          renderModal();
+        }
+      };
+    });
+    modal.querySelectorAll('[data-genmod]').forEach(btn => {
+      btn.onclick = () => {
+        const mid = btn.getAttribute('data-genmod');
+        const defs = uiState.targetType === 'world' ? WORLD_MODULES : CHAR_MODULES;
+        const mod = defs.find(m => m.id === mid);
+        if (mod) runGeneration(mod);
+      };
+    });
+    const clearPack = modal.querySelector('#nnps-clear-pack');
+    if (clearPack) clearPack.onclick = () => {
+      uiState.generatedPack = [];
+      uiState.activePackIdx = -1;
+      renderModal();
+    };
+
+    // 结果操作按钮
+    modal.querySelector('#nnps-copy-out').onclick = async () => {
+      if (!uiState.outputText.trim()) return showToast('没有可复制的内容', 'error');
+      const ok = await copyText(uiState.outputText);
+      showToast(ok ? '已复制到剪贴板' : '复制失败', ok ? 'success' : 'error');
+    };
+    modal.querySelector('#nnps-write-wb').onclick = openWriteWorldbookDialog;
+    modal.querySelector('#nnps-export-json').onclick = () => openCardExportDialog('json');
+    modal.querySelector('#nnps-export-png').onclick = () => openCardExportDialog('png');
+    modal.querySelector('#nnps-save-his').onclick = () => {
+      if (!uiState.outputText.trim()) return showToast('当前内容为空', 'error');
+      addHistoryItem({
+        title: makeHistoryTitle(),
+        targetType: uiState.targetType,
+        actionMode: uiState.actionMode,
+        flavors: [...uiState.selectedFlavors],
+        format: store.prefs.format,
+        content: uiState.outputText,
+        modules: JSON.parse(JSON.stringify(uiState.generatedPack))
+      });
+      showToast('已保存到历史缓存', 'success');
+    };
+  }
+
+  function makeHistoryTitle() {
+    const map = {
+      user: '{{user}} 人设',
+      char: '{{char}} 角色卡',
+      custom_char: '按我定制 Char',
+      world: '大世界卡',
+      audit: '矛盾检查/瘦身'
+    };
+    const firstLine = (uiState.outputText || '').split(/\r?\n/).find(l => l.trim()) || '';
+    const short = firstLine.replace(/^[#>*<\s]+/, '').slice(0, 18);
+    return `${map[uiState.targetType] || '设定'} · ${short || '记录'}`;
+  }
+
+  async function runGeneration(overrideModule) {
+    if (uiState.isGenerating) return;
+    if (uiState.targetType === 'audit') {
+      const wbTok = uiState.selectedWbEntries.reduce((s, e) => s + (e.tokens || 0), 0);
+      uiState.auditBeforeTokens = estimateTokens(uiState.auditSourceText) + wbTok;
+    }
+
+    const { systemPrompt, userPrompt } = buildPromptPair(overrideModule);
+    uiState.isGenerating = true;
+    uiState.outputText = '';
+    renderModal();
+
+    try {
+      const result = await callAI({
+        systemPrompt,
+        userPrompt,
+        onChunk: txt => {
+          uiState.outputText = txt;
+          const outEl = overlayEl && overlayEl.querySelector('#nnps-output');
+          if (outEl) {
+            outEl.value = txt;
+            outEl.scrollTop = outEl.scrollHeight;
+          }
+        }
+      });
+      uiState.outputText = (result || uiState.outputText || '').trim();
+
+      // 写入模块包
+      if (uiState.targetType === 'char' || uiState.targetType === 'custom_char' || uiState.targetType === 'world') {
+        if (overrideModule) {
+          uiState.generatedPack.push({
+            id: overrideModule.id,
+            title: overrideModule.label,
+            tag: overrideModule.tag,
+            content: uiState.outputText,
+            constant: true
+          });
+          uiState.activePackIdx = uiState.generatedPack.length - 1;
+        } else {
+          uiState.generatedPack = [{
+            id: uiState.targetType === 'world' ? 'core' : 'main',
+            title: uiState.targetType === 'world' ? '<核心>主卡' : '主卡人设',
+            tag: uiState.targetType === 'world' ? '核心' : 'character_core',
+            content: uiState.outputText,
+            constant: true
+          }];
+          uiState.activePackIdx = 0;
+        }
+      }
+
+      // 自动写入历史缓存
+      if (uiState.outputText) {
+        addHistoryItem({
+          title: overrideModule ? `${makeHistoryTitle()} [${overrideModule.label}]` : makeHistoryTitle(),
+          targetType: uiState.targetType,
+          actionMode: uiState.actionMode,
+          flavors: [...uiState.selectedFlavors],
+          format: store.prefs.format,
+          content: uiState.outputText,
+          modules: JSON.parse(JSON.stringify(uiState.generatedPack))
+        });
+      }
+      showToast('生成完成，已自动缓存至历史', 'success');
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        showToast('已停止生成');
+      } else {
+        showToast(err?.message || '生成失败', 'error');
+      }
+    } finally {
+      uiState.isGenerating = false;
+      renderModal();
+    }
+  }
+
+  function bindPersonasEvents(modal) {
+    modal.querySelectorAll('[data-psub]').forEach(btn => {
+      btn.onclick = () => { uiState.personaSubTab = btn.getAttribute('data-psub'); renderModal(); };
+    });
+
+    const refBtn = modal.querySelector('#nnps-refresh-personas');
+    if (refBtn) refBtn.onclick = () => renderModal();
+
+    modal.querySelectorAll('[data-expandp]').forEach(el => {
+      el.onclick = () => {
+        const k = el.getAttribute('data-expandp');
+        uiState.expandedPersonaKey = uiState.expandedPersonaKey === k ? '' : k;
+        renderModal();
+      };
+    });
+
+    modal.querySelectorAll('[data-p-act]').forEach(btn => {
+      btn.onclick = async () => {
+        const act = btn.getAttribute('data-p-act');
+        const key = btn.getAttribute('data-pkey');
+        const p = getUserPersonas().find(x => x.key === key);
+        if (!p) return;
+        if (act === 'copy') {
+          const ok = await copyText(p.description || '');
+          showToast(ok ? `已复制「${p.name}」` : '复制失败', ok ? 'success' : 'error');
+          return;
+        }
+        if (act === 'optimize') {
+          uiState.targetType = 'user';
+          uiState.actionMode = 'optimize';
+          uiState.optimizeSourceText = p.description || '';
+        } else if (act === 'custom_char') {
+          uiState.targetType = 'custom_char';
+          uiState.anchorPersonaKey = p.key;
+        } else if (act === 'audit') {
+          uiState.targetType = 'audit';
+          uiState.auditSourceText = p.description || '';
+        }
+        uiState.activeTab = 'generate';
+        renderModal();
+      };
+    });
+
+    const diffA = modal.querySelector('#nnps-diff-a');
+    if (diffA) diffA.onchange = () => { uiState.diffKeyA = diffA.value; renderModal(); };
+    const diffB = modal.querySelector('#nnps-diff-b');
+    if (diffB) diffB.onchange = () => { uiState.diffKeyB = diffB.value; renderModal(); };
+
+    const clearHis = modal.querySelector('#nnps-clear-his');
+    if (clearHis) clearHis.onclick = () => {
+      historyList = historyList.filter(h => h.pinned);
+      saveHistory();
+      showToast('已清理非置顶历史缓存', 'success');
+      renderModal();
+    };
+    modal.querySelectorAll('[data-his-load]').forEach(btn => {
+      btn.onclick = () => {
+        const h = historyList.find(x => x.id === btn.getAttribute('data-his-load'));
+        if (!h) return;
+        uiState.outputText = h.content || '';
+        uiState.generatedPack = Array.isArray(h.modules) ? JSON.parse(JSON.stringify(h.modules)) : [];
+        uiState.activePackIdx = uiState.generatedPack.length ? 0 : -1;
+        uiState.activeTab = 'generate';
+        showToast('已载入历史记录', 'success');
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-his-copy]').forEach(btn => {
+      btn.onclick = async () => {
+        const h = historyList.find(x => x.id === btn.getAttribute('data-his-copy'));
+        if (!h) return;
+        const ok = await copyText(h.content || '');
+        showToast(ok ? '已复制' : '复制失败', ok ? 'success' : 'error');
+      };
+    });
+    modal.querySelectorAll('[data-his-pin]').forEach(btn => {
+      btn.onclick = () => {
+        const h = historyList.find(x => x.id === btn.getAttribute('data-his-pin'));
+        if (!h) return;
+        h.pinned = !h.pinned;
+        historyList.sort((a, b) => (b.pinned - a.pinned) || (b.createdAt - a.createdAt));
+        saveHistory();
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-his-del]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-his-del');
+        historyList = historyList.filter(x => x.id !== id);
+        saveHistory();
+        renderModal();
+      };
+    });
+  }
+
+  function bindSettingsEvents(modal) {
+    modal.querySelectorAll('[data-ssub]').forEach(btn => {
+      btn.onclick = () => { uiState.settingsSubTab = btn.getAttribute('data-ssub'); renderModal(); };
+    });
+
+    // API 子页
+    const streamChk = modal.querySelector('#nnps-stream-chk');
+    if (streamChk) streamChk.onchange = () => { store.streamEnabled = streamChk.checked; saveStore(); };
+
+    const newApiBtn = modal.querySelector('#nnps-new-api-btn');
+    if (newApiBtn) newApiBtn.onclick = () => { uiState.editingApiId = ''; renderModal(); };
+
+    modal.querySelectorAll('[data-api-use]').forEach(btn => {
+      btn.onclick = () => {
+        store.apiMode = 'custom';
+        store.activeCustomApiId = btn.getAttribute('data-api-use');
+        saveStore();
+        showToast('已切换为当前副 API', 'success');
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-api-edit]').forEach(btn => {
+      btn.onclick = () => { uiState.editingApiId = btn.getAttribute('data-api-edit'); renderModal(); };
+    });
+    modal.querySelectorAll('[data-api-del]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-api-del');
+        store.customApis = store.customApis.filter(a => a.id !== id);
+        if (store.activeCustomApiId === id) {
+          store.activeCustomApiId = store.customApis[0]?.id || '';
+          if (!store.activeCustomApiId) store.apiMode = 'main';
+        }
+        if (uiState.editingApiId === id) uiState.editingApiId = '';
+        saveStore();
+        renderModal();
+      };
+    });
+
+    const fetchBtn = modal.querySelector('#nnps-fetch-models');
+    if (fetchBtn) fetchBtn.onclick = async () => {
+      const url = modal.querySelector('#nnps-api-url').value.trim();
+      const key = modal.querySelector('#nnps-api-key').value.trim();
+      fetchBtn.disabled = true;
+      fetchBtn.textContent = '拉取中...';
+      try {
+        const models = await fetchCustomModelList(url, key);
+        const wrap = modal.querySelector('#nnps-model-picker-wrap');
+        wrap.innerHTML = `
+          <label class="nnps-label">点击选用已拉取的模型（共 ${models.length} 个）</label>
+          <select class="nnps-select" id="nnps-fetched-model-sel">
+            ${models.map(m => `<option value="${escHtml(m)}">${escHtml(m)}</option>`).join('')}
+          </select>
+        `;
+        const sel = wrap.querySelector('#nnps-fetched-model-sel');
+        const modelIn = modal.querySelector('#nnps-api-model');
+        if (sel && models[0]) {
+          modelIn.value = models[0];
+          sel.onchange = () => { modelIn.value = sel.value; };
+        }
+        showToast(`成功拉取 ${models.length} 个模型`, 'success');
+      } catch (err) {
+        showToast(err.message || '拉取失败', 'error');
+      } finally {
+        fetchBtn.disabled = false;
+        fetchBtn.textContent = '拉取';
+      }
+    };
+
+    const saveApiBtn = modal.querySelector('#nnps-save-api-btn');
+    if (saveApiBtn) saveApiBtn.onclick = () => {
+      const name = modal.querySelector('#nnps-api-name').value.trim();
+      const baseUrl = modal.querySelector('#nnps-api-url').value.trim();
+      const apiKey = modal.querySelector('#nnps-api-key').value.trim();
+      const model = modal.querySelector('#nnps-api-model').value.trim();
+      const temperature = modal.querySelector('#nnps-api-temp').value.trim();
+      const maxTokens = modal.querySelector('#nnps-api-maxtok').value.trim();
+      if (!baseUrl || !model) return showToast('请填写 Base URL 和模型名', 'error');
+      if (uiState.editingApiId) {
+        const target = store.customApis.find(a => a.id === uiState.editingApiId);
+        if (target) Object.assign(target, { name: name || model, baseUrl, apiKey, model, temperature, maxTokens });
+      } else {
+        const newId = 'api_' + Date.now();
+        store.customApis.push({ id: newId, name: name || model, baseUrl, apiKey, model, temperature, maxTokens });
+        store.activeCustomApiId = newId;
+        uiState.editingApiId = newId;
+      }
+      saveStore();
+      showToast('副 API 配置已保存', 'success');
+      renderModal();
+    };
+
+    // 提示词 & 模板子页
+    const epSel = modal.querySelector('#nnps-edit-prompt-sel');
+    if (epSel) epSel.onchange = () => { uiState.editingPromptId = epSel.value; renderModal(); };
+
+    const newPromptBtn = modal.querySelector('#nnps-new-prompt-btn');
+    if (newPromptBtn) newPromptBtn.onclick = () => {
+      const id = 'prompt_' + Date.now();
+      store.prompts.push({
+        id,
+        name: '自定义提示词 ' + store.prompts.length,
+        builtin: false,
+        systemPrompt: DEFAULT_PROMPTS[0].systemPrompt
+      });
+      uiState.editingPromptId = id;
+      saveStore();
+      renderModal();
+    };
+
+    const savePromptBtn = modal.querySelector('#nnps-save-prompt-btn');
+    if (savePromptBtn) savePromptBtn.onclick = () => {
+      const p = store.prompts.find(x => x.id === uiState.editingPromptId);
+      if (!p) return;
+      p.name = modal.querySelector('#nnps-edit-prompt-name').value.trim() || p.name;
+      p.systemPrompt = modal.querySelector('#nnps-edit-prompt-body').value;
+      saveStore();
+      showToast('提示词已保存', 'success');
+      renderModal();
+    };
+
+    const resetPromptBtn = modal.querySelector('#nnps-reset-prompt-btn');
+    if (resetPromptBtn) resetPromptBtn.onclick = () => {
+      const def = DEFAULT_PROMPTS.find(x => x.id === uiState.editingPromptId) || DEFAULT_PROMPTS[0];
+      const cur = store.prompts.find(x => x.id === uiState.editingPromptId);
+      if (cur && def) {
+        cur.name = def.name;
+        cur.systemPrompt = def.systemPrompt;
+        saveStore();
+        showToast('已恢复默认提示词', 'success');
+        renderModal();
+      }
+    };
+
+    const delPromptBtn = modal.querySelector('#nnps-del-prompt-btn');
+    if (delPromptBtn) delPromptBtn.onclick = () => {
+      store.prompts = store.prompts.filter(x => x.id !== uiState.editingPromptId);
+      uiState.editingPromptId = store.prompts[0]?.id || 'default_general';
+      if (store.activePromptId === uiState.editingPromptId || !store.prompts.some(x => x.id === store.activePromptId)) {
+        store.activePromptId = store.prompts[0]?.id || 'default_general';
+      }
+      saveStore();
+      renderModal();
+    };
+
+    const etSel = modal.querySelector('#nnps-edit-tpl-sel');
+    if (etSel) etSel.onchange = () => { uiState.editingTemplateKey = etSel.value; renderModal(); };
+
+    const newTplBtn = modal.querySelector('#nnps-new-tpl-btn');
+    if (newTplBtn) newTplBtn.onclick = () => {
+      const id = 'tpl_' + Date.now();
+      store.customTemplates.push({
+        id,
+        name: '我的自定义模板 ' + (store.customTemplates.length + 1),
+        content: DEFAULT_TEMPLATES.user_compact_yaml
+      });
+      uiState.editingTemplateKey = id;
+      saveStore();
+      renderModal();
+    };
+
+    const saveTplBtn = modal.querySelector('#nnps-save-tpl-btn');
+    if (saveTplBtn) saveTplBtn.onclick = () => {
+      const body = modal.querySelector('#nnps-edit-tpl-body').value;
+      const custom = store.customTemplates.find(t => t.id === uiState.editingTemplateKey);
+      if (custom) {
+        const nameIn = modal.querySelector('#nnps-edit-tpl-name');
+        if (nameIn && nameIn.value.trim()) custom.name = nameIn.value.trim();
+        custom.content = body;
+      } else {
+        store.templates[uiState.editingTemplateKey] = body;
+      }
+      saveStore();
+      showToast('模板已保存', 'success');
+      renderModal();
+    };
+
+    const resetTplBtn = modal.querySelector('#nnps-reset-tpl-btn');
+    if (resetTplBtn) resetTplBtn.onclick = () => {
+      if (DEFAULT_TEMPLATES[uiState.editingTemplateKey]) {
+        store.templates[uiState.editingTemplateKey] = DEFAULT_TEMPLATES[uiState.editingTemplateKey];
+        saveStore();
+        showToast('已恢复该模板默认值', 'success');
+        renderModal();
+      }
+    };
+
+    const delTplBtn = modal.querySelector('#nnps-del-tpl-btn');
+    if (delTplBtn) delTplBtn.onclick = () => {
+      store.customTemplates = store.customTemplates.filter(t => t.id !== uiState.editingTemplateKey);
+      uiState.editingTemplateKey = 'user_detailed_yaml';
+      saveStore();
+      renderModal();
+    };
+
+    // 外观子页
+    modal.querySelectorAll('[data-settheme]').forEach(btn => {
+      btn.onclick = () => {
+        store.theme = btn.getAttribute('data-settheme');
+        saveStore();
+        applyThemeVars();
+        renderModal();
+      };
+    });
+    const opRange = modal.querySelector('#nnps-op-range');
+    if (opRange) opRange.oninput = () => {
+      store.glassOpacity = Number(opRange.value);
+      const v = modal.querySelector('#nnps-op-val');
+      if (v) v.textContent = Math.round(store.glassOpacity * 100) + '%';
+      applyThemeVars();
+      saveStore();
+    };
+    const blurRange = modal.querySelector('#nnps-blur-range');
+    if (blurRange) blurRange.oninput = () => {
+      store.glassBlur = Number(blurRange.value);
+      const v = modal.querySelector('#nnps-blur-val');
+      if (v) v.textContent = store.glassBlur + 'px';
+      applyThemeVars();
+      saveStore();
+    };
+    const chkFab = modal.querySelector('#nnps-chk-fab');
+    if (chkFab) chkFab.onchange = () => { store.showFab = chkFab.checked; saveStore(); syncFabVisibility(); };
+    const chkExt = modal.querySelector('#nnps-chk-ext');
+    if (chkExt) chkExt.onchange = () => { store.showExtMenu = chkExt.checked; saveStore(); syncExtMenuEntry(); };
+    const resetFab = modal.querySelector('#nnps-reset-fab');
+    if (resetFab) resetFab.onclick = () => {
+      store.fabPos = { side: 'right', top: 150 };
+      saveStore();
+      mountFab();
+      showToast('悬浮球位置已重置');
+    };
+
+    // 导入导出子页
+    const expKeyChk = modal.querySelector('#nnps-chk-export-key');
+    if (expKeyChk) expKeyChk.onchange = () => { uiState.includeApiKeyInBackup = expKeyChk.checked; };
+
+    const buildBackupPayload = () => {
+      const cloned = JSON.parse(JSON.stringify(store));
+      if (!uiState.includeApiKeyInBackup && Array.isArray(cloned.customApis)) {
+        cloned.customApis.forEach(a => { a.apiKey = ''; });
+      }
+      return JSON.stringify({ _app: 'ning-persona-studio', version: VERSION, store: cloned }, null, 2);
+    };
+
+    const expFileBtn = modal.querySelector('#nnps-export-cfg-file');
+    if (expFileBtn) expFileBtn.onclick = () => {
+      const blob = new Blob([buildBackupPayload()], { type: 'application/json;charset=utf-8' });
+      downloadBlob(blob, `ningpersona-config-v${VERSION}.json`);
+      showToast('配置文件已导出', 'success');
+    };
+    const expCopyBtn = modal.querySelector('#nnps-export-cfg-copy');
+    if (expCopyBtn) expCopyBtn.onclick = async () => {
+      const ok = await copyText(buildBackupPayload());
+      showToast(ok ? '配置 JSON 已复制到剪贴板' : '复制失败', ok ? 'success' : 'error');
+    };
+
+    const applyImportedJson = rawText => {
+      try {
+        const parsed = JSON.parse(rawText);
+        const incoming = parsed && parsed.store ? parsed.store : parsed;
+        if (!incoming || typeof incoming !== 'object') throw new Error('无效的配置格式');
+        const def = createDefaultStore();
+        store = Object.assign({}, def, incoming);
+        store.prefs = Object.assign({}, def.prefs, incoming.prefs || {});
+        store.templates = Object.assign({}, def.templates, incoming.templates || {});
+        if (!Array.isArray(store.prompts) || !store.prompts.length) store.prompts = def.prompts;
+        saveStore();
+        applyThemeVars();
+        syncFabVisibility();
+        syncExtMenuEntry();
+        showToast('配置导入成功！', 'success');
+        renderModal();
+      } catch (err) {
+        showToast('导入失败：' + (err.message || 'JSON 格式错误'), 'error');
+      }
+    };
+
+    const impBtn = modal.querySelector('#nnps-import-cfg-btn');
+    const impFile = modal.querySelector('#nnps-import-cfg-file');
+    if (impBtn && impFile) {
+      impBtn.onclick = () => impFile.click();
+      impFile.onchange = async () => {
+        const f = impFile.files && impFile.files[0];
+        if (!f) return;
+        applyImportedJson(await f.text());
+      };
+    }
+    const impApply = modal.querySelector('#nnps-import-cfg-apply');
+    if (impApply) impApply.onclick = () => {
+      const txt = modal.querySelector('#nnps-import-cfg-text').value.trim();
+      if (!txt) return showToast('请先粘贴配置 JSON 文本', 'error');
+      applyImportedJson(txt);
+    };
+  }
+
+  // ==================== 悬浮球 & 酒馆扩展菜单入口 ====================
+
+  function resetFabIdle() {
+    if (!fabEl) return;
+    fabEl.classList.remove('idle');
+    clearTimeout(fabIdleTimer);
+    fabIdleTimer = setTimeout(() => {
+      if (fabEl) fabEl.classList.add('idle');
+    }, 3200);
+  }
+
+  function applyFabPos() {
+    if (!fabEl) return;
+    const maxTop = Math.max(40, (WIN.innerHeight || 700) - 64);
+    const top = Math.min(Math.max(20, store.fabPos?.top || 150), maxTop);
+    fabEl.style.top = top + 'px';
+    if (store.fabPos?.side === 'left') {
+      fabEl.style.left = '8px';
+      fabEl.style.right = 'auto';
+    } else {
+      fabEl.style.right = '8px';
+      fabEl.style.left = 'auto';
+    }
+  }
+
+  function mountFab() {
+    const old = DOC.getElementById('nnps-fab');
+    if (old) old.remove();
+    fabEl = DOC.createElement('div');
+    fabEl.id = 'nnps-fab';
+    fabEl.title = '打开 宁宁人设工坊';
+    fabEl.textContent = '✨';
+    DOC.body.appendChild(fabEl);
+    applyFabPos();
+    syncFabVisibility();
+    resetFabIdle();
+
+    let dragging = false, moved = false, startX = 0, startY = 0, origTop = 0, origLeft = 0;
+
+    const onDown = (clientX, clientY) => {
+      dragging = true;
+      moved = false;
+      startX = clientX;
+      startY = clientY;
+      const rect = fabEl.getBoundingClientRect();
+      origTop = rect.top;
+      origLeft = rect.left;
+      fabEl.style.left = origLeft + 'px';
+      fabEl.style.right = 'auto';
+      resetFabIdle();
+    };
+    const onMove = (clientX, clientY) => {
+      if (!dragging) return;
+      const dx = clientX - startX;
+      const dy = clientY - startY;
+      if (Math.abs(dx) > 5 || Math.abs(dy) > 5) moved = true;
+      if (!moved) return;
+      fabEl.style.left = Math.min(Math.max(4, origLeft + dx), (WIN.innerWidth || 400) - 48) + 'px';
+      fabEl.style.top = Math.min(Math.max(12, origTop + dy), (WIN.innerHeight || 700) - 56) + 'px';
+    };
+    const onUp = () => {
+      if (!dragging) return;
+      dragging = false;
+      if (moved) {
+        const rect = fabEl.getBoundingClientRect();
+        const side = (rect.left + rect.width / 2) < (WIN.innerWidth || 400) / 2 ? 'left' : 'right';
+        store.fabPos = { side, top: Math.round(rect.top) };
+        saveStore();
+        applyFabPos();
+      } else {
+        openModal();
+      }
+      resetFabIdle();
+    };
+
+    fabEl.addEventListener('mousedown', e => { e.preventDefault(); onDown(e.clientX, e.clientY); });
+    WIN.addEventListener('mousemove', e => onMove(e.clientX, e.clientY));
+    WIN.addEventListener('mouseup', onUp);
+
+    fabEl.addEventListener('touchstart', e => {
+      const t = e.touches[0];
+      if (t) onDown(t.clientX, t.clientY);
+    }, { passive: true });
+    fabEl.addEventListener('touchmove', e => {
+      const t = e.touches[0];
+      if (t) onMove(t.clientX, t.clientY);
+    }, { passive: true });
+    fabEl.addEventListener('touchend', onUp);
+  }
+
+  function syncFabVisibility() {
+    if (!fabEl) return;
+    fabEl.style.display = store.showFab ? 'flex' : 'none';
+  }
+
+  const EXT_ITEM_ID = 'nnps-ext-menu-item';
+  function syncExtMenuEntry() {
+    const existing = DOC.getElementById(EXT_ITEM_ID);
+    if (!store.showExtMenu) {
+      if (existing) existing.remove();
+      return;
+    }
+    if (existing) return;
+    const menu = DOC.getElementById('extensionsMenu');
+    if (!menu) return;
+    const item = DOC.createElement('div');
+    item.id = EXT_ITEM_ID;
+    item.className = 'list-group-item flex-container flexGap5 interactable';
+    item.innerHTML = `<div class="fa-solid fa-wand-magic-sparkles extensionsMenuExtensionButton"></div><span>宁宁人设工坊</span>`;
+    item.onclick = () => {
+      menu.style.display = 'none';
+      openModal();
+    };
+    menu.appendChild(item);
+  }
+
+  // ==================== 启动与清理 ====================
+
+  injectStyles();
+  ensureOverlay();
+  mountFab();
+  syncExtMenuEntry();
+  const extTimer = setInterval(syncExtMenuEntry, 3500);
+
+  WIN.__NNPS_CLEANUP__ = () => {
+    clearInterval(extTimer);
+    clearTimeout(fabIdleTimer);
+    stopCurrentGeneration();
+    DOC.getElementById(STYLE_ID)?.remove();
+    DOC.getElementById('nnps-overlay')?.remove();
+    DOC.getElementById('nnps-fab')?.remove();
+    DOC.getElementById(EXT_ITEM_ID)?.remove();
+    DOC.getElementById('nnps-toast-wrap')?.remove();
+  };
+
+  console.log(`[宁宁人设工坊] v${VERSION} 已加载`);
+})();
