@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.7';
+  const VERSION = '1.3.8';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -28,30 +28,67 @@
     '低笑一声'
   ];
 
+  const LEGACY_BANNED_DEFAULT_STR = DEFAULT_BANNED_PRESET.join(', ');
+
   const DEFAULT_BANNED_SETS = [
     {
       id: 'ban_default',
-      name: '通用去 AI 味（默认）',
+      name: '通用去 AI 味（默认简版）',
       builtin: true,
-      words: DEFAULT_BANNED_PRESET.join(', ')
+      words: [
+        '- 禁止使用高频 AI 味套话：微微一笑、嘴角勾起一抹弧度、眸光一暗、眼底闪过一丝、空气仿佛凝固、不容置疑、低沉而富有磁性、一丝不易察觉的、喉结滚动、低笑一声、揉进骨血、稳稳接住、漫不经心。',
+        '- 禁止滥用「不是……是……」句式和破折号，改用平实自然的陈述句与逗号、句号。',
+        '- 禁止堆砌空洞形容词、排比句与心理独白注水，用具体行为习惯和细节代替抽象评价。',
+        '- 禁止替 {{user}} 预设未给出的性格、外貌、台词或心理反应。'
+      ].join('\n')
     },
     {
       id: 'ban_pure_love',
       name: '现代纯爱去油腻版',
       builtin: true,
-      words: [...DEFAULT_BANNED_PRESET, '邪魅一笑', '嘴角勾起一抹弧度', '女人你在玩火', '命都给你', '禁锢', '窒息的爱'].join(', ')
+      words: [
+        '- 禁止高频 AI 味套话：微微一笑、嘴角勾起一抹弧度、眸光一暗、空气仿佛凝固、低沉而富有磁性、喉结滚动、揉进骨血、稳稳接住。',
+        '- 禁止霸总油腻套路与控制狂台词：邪魅一笑、女人你在玩火、命都给你、禁锢、窒息的爱、不由分说。',
+        '- 禁止滥用「不是……是……」句式、破折号及过度煽情的排比独白，保持自然克制的现代生活质感。',
+        '- 禁止替 {{user}} 脑补未提及的反应或心理。'
+      ].join('\n')
     },
     {
       id: 'ban_ancient',
       name: '古风仙侠去现代味',
       builtin: true,
-      words: ['不是……是格式', '破折号', '揉进骨血', '稳稳接住', '嘴角勾起一抹弧度', '眼尾泛红', '喉结滚动', '漫不经心', '气场全开', '攻略', '打卡', '社恐', '社牛'].join(', ')
+      words: [
+        '- 禁止出现现代网络词与出戏表达：攻略、打卡、社恐、社牛、气场全开、破防、PUA。',
+        '- 禁止滥用「不是……是……」句式、破折号及现代甜宠套话：揉进骨血、稳稳接住、眼尾泛红、喉结滚动、漫不经心。',
+        '- 禁止翻译腔与过度堆砌辞藻，人物言行须贴合古风语境。'
+      ].join('\n')
     },
     {
       id: 'ban_empty',
-      name: '无禁词（自由发挥）',
+      name: '无禁用提示词（自由发挥）',
       builtin: true,
       words: ''
+    }
+  ];
+
+  const DEFAULT_SCENE_PRESETS = [
+    {
+      id: 'scene_user_daily',
+      name: '👤 日常写{{user}}',
+      builtin: true,
+      config: { targetType: 'user', actionMode: 'complete', format: 'yaml', batchCount: 1, wbLightPref: 'blue', bannedSetId: 'ban_default' }
+    },
+    {
+      id: 'scene_wb_mimic',
+      name: '🪞 世界书模仿精修',
+      builtin: true,
+      config: { targetType: 'worldbook', wbTaskMode: 'optimize', format: 'mimic', batchCount: 1, wbLightPref: 'green', bannedSetId: 'ban_default' }
+    },
+    {
+      id: 'scene_pure_char',
+      name: '💘 纯爱男主主卡',
+      builtin: true,
+      config: { targetType: 'char', actionMode: 'complete', defaultCharGender: '男', format: 'hybrid', batchCount: 1, wbLightPref: 'auto', bannedSetId: 'ban_pure_love' }
     }
   ];
 
@@ -309,10 +346,14 @@ Protagonist_Position:
       prompts: JSON.parse(JSON.stringify(DEFAULT_PROMPTS)),
       activeBannedSetId: 'ban_default',
       bannedSets: JSON.parse(JSON.stringify(DEFAULT_BANNED_SETS)),
+      activeCustomFormatId: '',
+      customFormats: [],
+      scenePresets: JSON.parse(JSON.stringify(DEFAULT_SCENE_PRESETS)),
       templates: JSON.parse(JSON.stringify(DEFAULT_TEMPLATES)),
       customTemplates: [],
       prefs: {
         format: 'yaml',
+        customFormatText: '',
         userPronoun: '{{user}}',
         charRefMode: 'single',
         userBoundary: 'no_bond', // no_bond | with_bond | allow_create
@@ -332,7 +373,7 @@ Protagonist_Position:
         targetTokens: '',
         batchCount: 1,
         wbRelation: 'context',
-        bannedWords: DEFAULT_BANNED_PRESET.join(', ')
+        bannedWords: DEFAULT_BANNED_SETS[0].words
       }
     };
   }
@@ -363,6 +404,11 @@ Protagonist_Position:
       if (!merged.bannedSets.some(b => b.id === merged.activeBannedSetId)) {
         merged.activeBannedSetId = merged.bannedSets[0].id;
       }
+      const defBan0 = merged.bannedSets.find(b => b.id === 'ban_default');
+      if (defBan0 && defBan0.words === LEGACY_BANNED_DEFAULT_STR) {
+        defBan0.words = DEFAULT_BANNED_SETS[0].words;
+        defBan0.name = DEFAULT_BANNED_SETS[0].name;
+      }
       const actBan = merged.bannedSets.find(b => b.id === merged.activeBannedSetId);
       if (actBan) merged.prefs.bannedWords = actBan.words;
       if (merged.prefs.mustKeepFields === '生日, 外貌, 姓名/昵称') {
@@ -370,6 +416,10 @@ Protagonist_Position:
       }
       if (!Array.isArray(merged.customApis)) merged.customApis = [];
       if (!Array.isArray(merged.customTemplates)) merged.customTemplates = [];
+      if (!Array.isArray(merged.customFormats)) merged.customFormats = [];
+      if (!Array.isArray(merged.scenePresets) || !merged.scenePresets.length) {
+        merged.scenePresets = JSON.parse(JSON.stringify(DEFAULT_SCENE_PRESETS));
+      }
       return merged;
     } catch (_) {
       return def;
@@ -445,10 +495,24 @@ Protagonist_Position:
   }
 
   function parseBannedWords(raw) {
-    return String(raw || '')
-      .split(/[,，、;；\n]+/)
-      .map(s => s.trim())
-      .filter(Boolean);
+    const src = String(raw || '').trim();
+    if (!src) return [];
+    const tokens = [];
+    const lines = src.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (line.includes('破折号')) tokens.push('破折号');
+      if (/不是.*是/.test(line)) tokens.push('不是……是句式');
+      // Extract concrete word list after colon if written as "- 禁止xxx：词1、词2"
+      const colonIdx = Math.max(line.indexOf('：'), line.indexOf(':'));
+      const part = colonIdx >= 0 ? line.slice(colonIdx + 1) : line;
+      const pieces = part.split(/[,，、;；。!！]+/).map(s => s.replace(/^[-*•\s]+/, '').trim()).filter(Boolean);
+      for (const p of pieces) {
+        if (p.length >= 2 && p.length <= 12 && !/^(禁止|严禁|不要|改用|保持|避免|人物)/.test(p)) {
+          tokens.push(p);
+        }
+      }
+    }
+    return Array.from(new Set(tokens));
   }
 
   function findHitBannedWords(text, bannedRaw) {
@@ -459,14 +523,14 @@ Protagonist_Position:
     const hits = [];
     for (const w of words) {
       if (w.includes('破折号')) {
-        if (/——|—/.test(str)) hits.push(w);
+        if (/——|—/.test(str)) hits.push('破折号');
       } else if (/不是.*是/.test(w)) {
-        if (/不是[^。！？\n]{1,18}[，,、]?\s*而是|不是[^。！？\n]{1,18}[，,、]\s*是/.test(str)) hits.push(w);
+        if (/不是[^。！？\n]{1,18}[，,、]?\s*而是|不是[^。！？\n]{1,18}[，,、]\s*是/.test(str)) hits.push('不是……是句式');
       } else if (lower.includes(w.toLowerCase())) {
         hits.push(w);
       }
     }
-    return hits;
+    return Array.from(new Set(hits));
   }
 
   function formatTime(ts) {
@@ -585,15 +649,44 @@ Protagonist_Position:
     const depth = depthMatch ? Math.max(0, Math.min(99, Number(depthMatch[1]))) : (norm.role === 'user' ? 2 : 4);
     const order = orderMatch ? Math.max(0, Math.min(9999, Number(orderMatch[1]))) : (100 + (idxOffset || 0) * 10);
 
+    const rawKeys = keysMatch ? keysMatch[1].trim() : '';
+    const cleaned = sanitizeGreenKeys(rawKeys, light);
     return {
       title: titleMatch ? titleMatch[1].trim() : fallbackTitle,
-      keys: keysMatch ? keysMatch[1].trim() : '',
+      keys: cleaned.keys,
+      keysCleaned: cleaned.removed,
       light,
       position: norm.position,
       role: norm.role,
       depth,
       order
     };
+  }
+
+  const GREEN_FORBIDDEN_KEY_SET = new Set([
+    '{{user}}', '{{char}}', '<user>', '<char>', 'user', 'char',
+    '你', '我', '他', '她', '它', '我们', '你们', '他们', '她们',
+    '主角', '用户', '角色', '大家', '所有人'
+  ]);
+
+  function sanitizeGreenKeys(rawKeys, light) {
+    const list = String(rawKeys || '')
+      .split(/[,，、;；]+/)
+      .map(s => s.trim())
+      .filter(Boolean);
+    if (light !== 'green' || !list.length) return { keys: list.join(', '), removed: [] };
+    const kept = [];
+    const removed = [];
+    for (const k of list) {
+      const low = k.toLowerCase();
+      if (GREEN_FORBIDDEN_KEY_SET.has(low) || /^\{\{\s*(user|char)\s*\}\}$/i.test(k)) {
+        removed.push(k);
+      } else {
+        kept.push(k);
+      }
+    }
+    // If stripping removed everything, keep original so user sees it needs replacement, and still report removed
+    return { keys: (kept.length ? kept : list).join(', '), removed };
   }
 
   function parseSingleWbMeta(rawText, defaultUserSide) {
@@ -633,6 +726,7 @@ Protagonist_Position:
         results.push({
           id: 'be_' + Date.now() + '_' + results.length,
           selected: true,
+          expanded: false,
           ...meta,
           content
         });
@@ -648,6 +742,7 @@ Protagonist_Position:
         return {
           id: 'be_' + Date.now() + '_' + idx,
           selected: true,
+          expanded: false,
           title: firstLine || `生成条目 ${idx + 1}`,
           keys: '',
           light: store.prefs.wbLightPref === 'green' ? 'green' : 'blue',
@@ -1637,6 +1732,7 @@ Protagonist_Position:
     isOpen: false,
     activeTab: 'generate',
     card2Expanded: false,
+    showOutputDiff: false,
     targetType: 'user', // user | worldbook | char | custom_char | world | audit
     actionMode: 'complete',
     partialEditScope: '', // 局部微调指令（非空时仅改写指定部分）
@@ -1723,9 +1819,36 @@ Protagonist_Position:
   // ==================== 提示词构建器 ====================
 
   function buildBannedRule() {
-    const list = parseBannedWords(store.prefs.bannedWords);
-    if (!list.length) return '';
-    return `【绝对禁词与禁用句式铁律】生成内容的任何位置（包括标题、设定、描述、开场白、对话等）**严禁出现**以下词语、标点习惯或句式：${list.join('、')}。如遇到「不是……是」句式或破折号，请改用平实自然的陈述句与逗号/句号表达；其余禁词一律回避或替换。`;
+    const raw = String(store.prefs.bannedWords || '').trim();
+    if (!raw) return '';
+    return `【🚫 负面禁用提示词（最高优先级避雷铁律）】生成内容的任何位置（标题、设定、描述、开场白、对话等）必须严格遵守以下全部禁用规则，绝不违背：\n${raw}`;
+  }
+
+  function formatDisplayLabel(fmt) {
+    if (fmt === 'hybrid') return 'MD+YAML+XML';
+    if (fmt === 'mimic') return '🪞 模仿原条目';
+    if (fmt === 'custom') return '✍️ 自定义格式';
+    return '纯 YAML';
+  }
+
+  function buildFormatRuleText(hasReferenceText) {
+    const fmt = store.prefs.format || 'yaml';
+    if (fmt === 'mimic') {
+      if (hasReferenceText) {
+        return '【输出格式：🪞 1:1 模仿原本条目（最高优先级）】请严格观察并 1:1 复刻本次提供的参考人设/原世界书条目的排版结构、标题符号、缩进层级、键名风格、XML/Markdown 标签及标点习惯。严禁擅自改成其他格式，直接按原条目同款格式输出正文。';
+      }
+      return '【输出格式】当前未提供可模仿的参考条目，自动采用纯 YAML 格式，使用清晰的 `# >>> 模块名 <<<` 注释分隔，键值工整，禁止包裹多余代码块围栏或解释文字。';
+    }
+    if (fmt === 'custom') {
+      const customText = String(store.prefs.customFormatText || '').trim();
+      if (customText) {
+        return `【输出格式：✍️ 用户自定义格式（最高优先级）】请严格按照以下用户指定的格式要求或范例骨架输出正文，不要擅自套用其他模板，不要输出多余解释：\n${customText}`;
+      }
+    }
+    if (fmt === 'hybrid') {
+      return `【输出格式】${store.templates.hybrid_guide || DEFAULT_TEMPLATES.hybrid_guide}`;
+    }
+    return '【输出格式】纯 YAML 格式，使用清晰的 `# >>> 模块名 <<<` 注释分隔，键值工整，禁止包裹多余的 Markdown 代码块围栏或解释文字。';
   }
 
   function buildPromptPair(overrideModule) {
@@ -1736,9 +1859,13 @@ Protagonist_Position:
     const batchCount = overrideModule || uiState.targetType === 'audit' ? 1 : (Number(store.prefs.batchCount) || 1);
     const wbRel = uiState.targetType === 'worldbook' ? uiState.wbTaskMode : (store.prefs.wbRelation || 'context');
 
-    const formatRule = fmt === 'yaml'
-      ? '【输出格式】纯 YAML 格式，使用清晰的 `# >>> 模块名 <<<` 注释分隔，键值工整，禁止包裹多余的 Markdown 代码块围栏或解释文字。'
-      : `【输出格式】${store.templates.hybrid_guide || DEFAULT_TEMPLATES.hybrid_guide}`;
+    const hasRefForMimic = Boolean(
+      uiState.optimizeSourceText.trim() ||
+      uiState.selectedWbEntries.length > 0 ||
+      uiState.selectedRefPersonaKeys.length > 0 ||
+      uiState.anchorPersonaKey
+    );
+    const formatRule = buildFormatRuleText(hasRefForMimic);
 
     const xmlTags = store.prefs.xmlTags || {};
     const customXmlKey = uiState.targetType === 'user' ? 'user'
@@ -1786,7 +1913,7 @@ Protagonist_Position:
       : wbLightPref === 'green'
         ? 'LIGHT 必须填 green（绿灯关键词触发）'
         : 'LIGHT 由你根据条目重要性自动判断（核心常驻填 blue，按场景/词触发填 green）';
-    const keysDirective = 'KEYS 必填！提供 3～8 个高质量触发关键词（含全称、简称、昵称、相关词，用英文逗号分隔）；**即使是蓝灯（blue）也必须填写触发词**，方便后续一键切绿灯';
+    const keysDirective = 'KEYS 必填！提供 3～8 个精准触发关键词（英文逗号分隔）。【⚠️ 绿灯触发词铁律】若本条为绿灯（green），**严禁**填入 `{{user}}`、`{{char}}`、主角本名或“你/我/他/她/大家”这类每轮对话都会出现的高频泛词（否则绿灯会变成常驻狂烧 Token！）；绿灯 KEYS 必须只填**聊到该具体主题/地点/物品/配角/事件时才会出现的专属触发词**（例如聊公寓填 `公寓, 合租, 钥匙, 客厅`；聊前任填 `前任, 分手, 旧照片`）。蓝灯（blue）常驻条目可填主题与检索词方便后续切换。';
     const placementDirective = store.prefs.wbAutoPlacement !== false
       ? `POSITION 与 ROLE、DEPTH、ORDER 由你智能分配：
 - **凡是 {{user}} 人设或与 {{user}} 强相关的设定条目**，POSITION 必须填 \`at_depth\` 且 ROLE 必须填 \`user\`（绑定在用户侧），DEPTH 建议 1～3；
@@ -2600,6 +2727,17 @@ ${placementDirective}`;
             <button class="nnps-pill ${uiState.auditMode === 'compress' ? 'active' : ''}" data-auditmode="compress">仅去重压缩 Token</button>
           </div>
         ` : ''}
+
+        <div class="nnps-row" style="margin-top:4px;padding-top:6px;border-top:1px dashed var(--nnps-border);align-items:center;gap:5px;">
+          <span class="nnps-muted" style="font-size:11px;font-weight:600;">⚡ 快捷场景：</span>
+          ${(store.scenePresets || []).map(sp => `
+            <span style="display:inline-flex;align-items:center;gap:2px;">
+              <button type="button" class="nnps-pill" style="padding:3px 9px;font-size:11.5px;" data-applyscene="${escHtml(sp.id)}">${escHtml(sp.name)}</button>
+              ${!sp.builtin ? `<button type="button" class="nnps-btn sm danger" style="padding:1px 5px;font-size:10px;border-radius:999px;" data-delscene="${escHtml(sp.id)}" title="删除该自定义场景">✕</button>` : ''}
+            </span>
+          `).join('')}
+          <button type="button" class="nnps-btn sm" id="nnps-save-scene" style="padding:3px 8px;font-size:11px;">+ 存当前配置</button>
+        </div>
       </div>
 
       <!-- 2. 输出条数与高级选项（默认折叠，清爽省屏） -->
@@ -2622,15 +2760,17 @@ ${placementDirective}`;
         ` : ''}
         ${!uiState.card2Expanded ? `
           <div class="nnps-muted" style="font-size:11px;">
-            当前默认：${store.prefs.format === 'yaml' ? '纯 YAML' : 'MD+YAML+XML'} · 人称 ${escHtml(store.prefs.userPronoun || '{{user}}')}${!isAudit ? ` · ${store.prefs.wbLightPref === 'blue' ? '蓝灯' : store.prefs.wbLightPref === 'green' ? '绿灯' : 'AI判灯'}` : ''}${uiState.selectedFlavors.length || uiState.customFlavor.trim() ? ` · 已选风味` : ''}（点右上角展开可改模板/风味/禁词）
+            当前默认：${escHtml(formatDisplayLabel(store.prefs.format))} · 人称 ${escHtml(store.prefs.userPronoun || '{{user}}')}${!isAudit ? ` · ${store.prefs.wbLightPref === 'blue' ? '蓝灯' : store.prefs.wbLightPref === 'green' ? '绿灯' : 'AI判灯'}` : ''}${uiState.selectedFlavors.length || uiState.customFlavor.trim() ? ` · 已选风味` : ''}（点右上角展开可改格式/模板/负面提示词）
           </div>
         ` : `
         <div class="nnps-grid-2">
           <div>
-            <label class="nnps-label">输出格式</label>
+            <label class="nnps-label">输出格式（支持模仿原条目/自定义）</label>
             <select class="nnps-select" id="nnps-format-sel">
               <option value="yaml" ${store.prefs.format === 'yaml' ? 'selected' : ''}>纯 YAML 格式</option>
               <option value="hybrid" ${store.prefs.format === 'hybrid' ? 'selected' : ''}>MD + YAML + XML 混排</option>
+              <option value="mimic" ${store.prefs.format === 'mimic' ? 'selected' : ''}>🪞 模仿原本条目（1:1 复刻排版）</option>
+              <option value="custom" ${store.prefs.format === 'custom' ? 'selected' : ''}>✍️ 自定义格式（规则/范例骨架）</option>
             </select>
           </div>
           <div>
@@ -2697,6 +2837,29 @@ ${placementDirective}`;
             </div>
           ` : ''}
         </div>
+        ${store.prefs.format === 'mimic' ? `
+          <div class="nnps-muted" style="padding:7px 10px;border-radius:8px;background:var(--nnps-input-bg);border:1px dashed var(--nnps-accent);font-size:11.5px;">
+            🪞 <b>模仿模式已开启</b>：AI 将 1:1 复刻你填入的原文、参考 {{user}} 人设或所选世界书条目的排版结构、缩进与标签；若未带任何参考原文则自动回退纯 YAML。
+          </div>
+        ` : ''}
+        ${store.prefs.format === 'custom' ? `
+          <div style="padding:9px 10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;">
+              <label class="nnps-label" style="margin:0;">✍️ 自定义输出格式（写要求或直接贴范例骨架）</label>
+              <div class="nnps-row" style="gap:4px;">
+                <button type="button" class="nnps-btn sm" id="nnps-new-fmt" style="padding:2px 7px;font-size:11px;">+ 存为格式模板</button>
+                ${store.activeCustomFormatId ? `<button type="button" class="nnps-btn sm danger" id="nnps-del-fmt" style="padding:2px 7px;font-size:11px;">删除</button>` : ''}
+              </div>
+            </div>
+            ${(store.customFormats || []).length ? `
+              <select class="nnps-select" id="nnps-custom-fmt-sel" style="padding:4px 8px;font-size:12px;">
+                <option value="">— 临时编辑 / 选择已存自定义格式 —</option>
+                ${store.customFormats.map(cf => `<option value="${escHtml(cf.id)}" ${store.activeCustomFormatId === cf.id ? 'selected' : ''}>${escHtml(cf.name)}</option>`).join('')}
+              </select>
+            ` : ''}
+            <textarea class="nnps-textarea" id="nnps-custom-format-ta" style="min-height:70px;font-size:12px;" placeholder="例如：使用纯中文短句分点，每项以【模块名】开头，不要英文键名；或直接粘贴一段你喜欢的格式骨架...">${escHtml(store.prefs.customFormatText || '')}</textarea>
+          </div>
+        ` : ''}
         ${!isAudit ? `
           <label class="nnps-row" style="cursor:pointer;font-size:12px;">
             <input type="checkbox" id="nnps-wb-autoplace-chk" ${store.prefs.wbAutoPlacement !== false ? 'checked' : ''} />
@@ -2760,28 +2923,28 @@ ${placementDirective}`;
               <input class="nnps-input" id="nnps-custom-flavor" style="max-width:190px;padding:5px 10px;" placeholder="自填风味，如：纯爱 / 青梅竹马" value="${escHtml(uiState.customFlavor)}" />
             </div>
           </div>
-          <div>
-            <div class="nnps-row" style="justify-content:space-between;margin-bottom:5px;">
-              <label class="nnps-label" style="margin:0;">🚫 全局禁词方案（支持多版本自由切换）</label>
+          <div style="padding:9px 10px;border-radius:10px;background:var(--nnps-input-bg);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;">
+              <label class="nnps-label" style="margin:0;">🚫 负面禁用提示词板块（禁词 + 禁文风/禁套路）</label>
               <div class="nnps-row" style="gap:5px;">
-                <button class="nnps-btn sm" id="nnps-new-banset" style="padding:2px 8px;font-size:11px;">+ 新建版本</button>
-                <button class="nnps-btn sm" id="nnps-rename-banset" style="padding:2px 8px;font-size:11px;">✏️ 改名</button>
+                <button type="button" class="nnps-btn sm" id="nnps-new-banset" style="padding:2px 8px;font-size:11px;">+ 新建版本</button>
+                <button type="button" class="nnps-btn sm" id="nnps-rename-banset" style="padding:2px 8px;font-size:11px;">✏️ 改名</button>
                 ${(() => {
                   const curB = store.bannedSets.find(b => b.id === store.activeBannedSetId);
                   return curB && !curB.builtin
-                    ? '<button class="nnps-btn sm danger" id="nnps-del-banset" style="padding:2px 8px;font-size:11px;">删除</button>'
-                    : '<button class="nnps-btn sm" id="nnps-reset-banset" style="padding:2px 8px;font-size:11px;">↩️ 恢复默认</button>';
+                    ? '<button type="button" class="nnps-btn sm danger" id="nnps-del-banset" style="padding:2px 8px;font-size:11px;">删除</button>'
+                    : '<button type="button" class="nnps-btn sm" id="nnps-reset-banset" style="padding:2px 8px;font-size:11px;">↩️ 恢复默认</button>';
                 })()}
               </div>
             </div>
-            <div class="nnps-row" style="margin-bottom:5px;">
+            <div class="nnps-row" style="gap:5px;">
               <select class="nnps-select" id="nnps-banset-sel" style="flex:1;min-width:140px;padding:5px 8px;font-size:12px;">
                 ${store.bannedSets.map(b => `<option value="${escHtml(b.id)}" ${store.activeBannedSetId === b.id ? 'selected' : ''}>${escHtml(b.name)}</option>`).join('')}
               </select>
-              <button class="nnps-btn sm" id="nnps-add-cliche-ban" style="padding:4px 8px;font-size:11px;">+ 常用AI味</button>
-              <button class="nnps-btn sm" id="nnps-clear-ban" style="padding:4px 8px;font-size:11px;">清空</button>
+              <button type="button" class="nnps-btn sm" id="nnps-add-cliche-ban" style="padding:4px 8px;font-size:11px;">+ 常用AI味规则</button>
+              <button type="button" class="nnps-btn sm" id="nnps-clear-ban" style="padding:4px 8px;font-size:11px;">清空</button>
             </div>
-            <input class="nnps-input" id="nnps-banned-words" placeholder="逗号或换行分隔，修改自动保存到当前禁词版本..." value="${escHtml(store.prefs.bannedWords || '')}" />
+            <textarea class="nnps-textarea" id="nnps-banned-words" style="min-height:82px;font-size:12px;" placeholder="每行一条负面禁用提示词，也可直接写禁词，修改自动保存到当前版本...">${escHtml(store.prefs.bannedWords || '')}</textarea>
           </div>
         ` : ''}
         `}
@@ -3114,6 +3277,9 @@ ${placementDirective}`;
             <div class="nnps-muted" style="word-break:break-word;">
               <b>标题：</b>${escHtml(uiState.singleWbMeta.title || '新建设定条目')} ｜ <b>触发词：</b>${escHtml(uiState.singleWbMeta.keys || '（无）')}
             </div>
+            ${uiState.singleWbMeta.keysCleaned && uiState.singleWbMeta.keysCleaned.length ? `
+              <div class="nnps-muted" style="font-size:11px;color:var(--nnps-warn);">🛡️ 已自动拦截绿灯常驻泛词：${escHtml(uiState.singleWbMeta.keysCleaned.join('、'))}</div>
+            ` : ''}
           </div>
         ` : ''}
 
@@ -3122,8 +3288,13 @@ ${placementDirective}`;
             <span>${uiState.batchEntries.length > 0 ? '原始完整输出（已自动拆分为上方独立条目）' : '生成结果（可直接编辑）'}</span>
             <div class="nnps-row">
               ${hitBanned.length ? `
-                <span class="nnps-badge" style="background:rgba(255,107,129,0.2);color:var(--nnps-danger);">⚠️ 命中禁词：${escHtml(hitBanned.join('、'))}</span>
-                <button class="nnps-btn sm danger" id="nnps-clean-banned-btn" ${uiState.isGenerating ? 'disabled' : ''}>🧹 一键洗掉禁词</button>
+                <span class="nnps-badge" style="background:rgba(255,107,129,0.2);color:var(--nnps-danger);">⚠️ 命中：${escHtml(hitBanned.slice(0, 4).join('、'))}${hitBanned.length > 4 ? '…' : ''}</span>
+              ` : ''}
+              ${uiState.outputText.trim() && String(store.prefs.bannedWords || '').trim() ? `
+                <button type="button" class="nnps-btn sm ${hitBanned.length ? 'danger' : ''}" id="nnps-clean-banned-btn" ${uiState.isGenerating ? 'disabled' : ''}>🧼 按负面规则重洗</button>
+              ` : ''}
+              ${getDiffBaselineText() && uiState.outputText.trim() ? `
+                <button type="button" class="nnps-btn sm ${uiState.showOutputDiff ? 'primary' : ''}" id="nnps-toggle-diff">${uiState.showOutputDiff ? '📝 切回编辑' : '🔍 改前/改后对比'}</button>
               ` : ''}
               <span class="nnps-badge accent">
                 约 ${estimateTokens(uiState.outputText)} tok
@@ -3131,7 +3302,14 @@ ${placementDirective}`;
               </span>
             </div>
           </div>
-          <textarea class="nnps-textarea code" style="${uiState.focusOutput ? 'min-height:46dvh;' : ''}" id="nnps-output" placeholder="生成的设定将实时显示在这里...">${escHtml(uiState.outputText)}</textarea>
+          ${uiState.showOutputDiff && getDiffBaselineText() && uiState.outputText.trim() ? `
+            <div style="border-radius:10px;border:1px solid var(--nnps-border);background:var(--nnps-input-bg);padding:8px;max-height:42dvh;overflow:auto;">
+              <div class="nnps-muted" style="font-size:11px;margin-bottom:6px;">🔍 绿色为新增/改写，红色为原文移除（确认无误后可切回编辑或直接写回）</div>
+              ${renderLineDiffHtml(getDiffBaselineText(), uiState.outputText)}
+            </div>
+          ` : `
+            <textarea class="nnps-textarea code" style="${uiState.focusOutput ? 'min-height:46dvh;' : ''}" id="nnps-output" placeholder="生成的设定将实时显示在这里...">${escHtml(uiState.outputText)}</textarea>
+          `}
         </div>
 
         <div class="nnps-row">
@@ -3146,51 +3324,81 @@ ${placementDirective}`;
     `;
   }
 
+  function getDiffBaselineText() {
+    if (uiState.targetType === 'audit' && uiState.auditSourceText.trim()) return uiState.auditSourceText.trim();
+    if (uiState.optimizeSourceText.trim()) return uiState.optimizeSourceText.trim();
+    if (uiState.selectedWbEntries.length) {
+      return uiState.selectedWbEntries.map(e => e.content || '').filter(Boolean).join('\n\n');
+    }
+    return '';
+  }
+
   function renderBatchCardsSection() {
     const selCount = uiState.batchEntries.filter(e => e.selected).length;
+    const allExpanded = uiState.batchEntries.length > 0 && uiState.batchEntries.every(e => e.expanded);
     return `
       <div style="display:flex;flex-direction:column;gap:8px;padding:10px;border-radius:12px;background:var(--nnps-surface-2);border:1px solid var(--nnps-accent);">
         <div class="nnps-card-title">
           <span>✨ 批量生成条目（共 ${uiState.batchEntries.length} 条，已勾选 ${selCount} 条）</span>
           <div class="nnps-row">
-            <button class="nnps-btn sm" id="nnps-batch-toggle-all">${selCount === uiState.batchEntries.length ? '全不选' : '全选'}</button>
-            <button class="nnps-btn sm" id="nnps-batch-copy-sel">📋 复制已选</button>
-            <button class="nnps-btn sm primary" id="nnps-batch-write-sel">📚 一键写入多本世界书 (${selCount})</button>
+            <button type="button" class="nnps-btn sm" id="nnps-batch-expand-all">${allExpanded ? '▲ 全部折叠' : '▼ 全部展开'}</button>
+            <button type="button" class="nnps-btn sm" id="nnps-batch-toggle-all">${selCount === uiState.batchEntries.length ? '全不选' : '全选'}</button>
+            <button type="button" class="nnps-btn sm" id="nnps-batch-copy-sel">📋 复制已选</button>
+            <button type="button" class="nnps-btn sm primary" id="nnps-batch-write-sel">📚 一键写入 (${selCount})</button>
           </div>
         </div>
         ${uiState.batchEntries.map((entry, idx) => `
           <div class="nnps-batch-card">
-            <div class="nnps-row" style="justify-content:space-between;">
-              <label class="nnps-row" style="cursor:pointer;flex:1;min-width:140px;">
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;gap:6px;">
+              <label class="nnps-row" style="cursor:pointer;flex:1;min-width:0;gap:6px;">
                 <input type="checkbox" data-bchk="${idx}" ${entry.selected ? 'checked' : ''} />
-                <input class="nnps-input" style="padding:4px 8px;flex:1;" data-btitle="${idx}" value="${escHtml(entry.title)}" placeholder="条目标题" />
+                <span style="font-weight:700;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">#${idx + 1} ${escHtml(entry.title || '未命名条目')}</span>
               </label>
-              <span class="nnps-badge accent">约 ${estimateTokens(entry.content)} tok</span>
+              <div class="nnps-row" style="gap:4px;flex-shrink:0;">
+                <span class="nnps-badge">${entry.light === 'green' ? '🟢 绿灯' : '🔵 蓝灯'}</span>
+                <span class="nnps-badge accent">${estimateTokens(entry.content)}t</span>
+                <button type="button" class="nnps-btn sm" data-btoggle="${idx}" style="padding:2px 8px;font-size:11px;">${entry.expanded ? '▲ 收起' : '▼ 展开'}</button>
+              </div>
             </div>
-            <div class="nnps-grid-2">
-              <input class="nnps-input" style="padding:4px 8px;" data-bkeys="${idx}" value="${escHtml(entry.keys)}" placeholder="触发关键词（逗号分隔，蓝灯也会保留）" />
-              <select class="nnps-select" style="padding:4px 8px;" data-blight="${idx}">
-                <option value="blue" ${entry.light !== 'green' ? 'selected' : ''}>🔵 蓝灯（常驻）</option>
-                <option value="green" ${entry.light === 'green' ? 'selected' : ''}>🟢 绿灯（关键词触发）</option>
-              </select>
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;gap:6px;">
+              <div class="nnps-muted" style="font-size:11px;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                🔑 ${escHtml(entry.keys || '（无触发词）')} · ${escHtml(wbPosLabel(entry.position, entry.role, entry.depth))}
+              </div>
+              ${!entry.expanded ? `<button type="button" class="nnps-btn sm primary" data-bwrite="${idx}" style="padding:2px 8px;font-size:11px;flex-shrink:0;">📚 写入</button>` : ''}
             </div>
-            <div class="nnps-row" style="gap:6px;">
-              <select class="nnps-select" style="padding:4px 8px;flex:1;min-width:130px;font-size:12px;" data-bpos="${idx}">
-                <option value="before_char" ${wbPosToUiVal(entry.position, entry.role) === 'before_char' ? 'selected' : ''}>角色定义前</option>
-                <option value="after_char" ${wbPosToUiVal(entry.position, entry.role) === 'after_char' ? 'selected' : ''}>角色定义后</option>
-                <option value="at_depth:user" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:user' ? 'selected' : ''}>👤 @D 用户侧 (user)</option>
-                <option value="at_depth:system" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:system' ? 'selected' : ''}>⚙️ @D 系统 (system)</option>
-                <option value="at_depth:assistant" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:assistant' ? 'selected' : ''}>🤖 @D AI侧 (assistant)</option>
-              </select>
-              <input class="nnps-input" type="number" min="0" max="99" style="width:74px;padding:4px 6px;font-size:12px;" data-bdepth="${idx}" value="${Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : 4}" title="插入深度 @D" placeholder="深度" />
-              <input class="nnps-input" type="number" min="0" max="9999" style="width:82px;padding:4px 6px;font-size:12px;" data-border="${idx}" value="${Number.isFinite(Number(entry.order)) ? Number(entry.order) : 100}" title="顺序 Order" placeholder="顺序" />
-            </div>
-            <textarea class="nnps-textarea" style="min-height:90px;font-size:12px;" data-bcontent="${idx}">${escHtml(entry.content)}</textarea>
-            <div class="nnps-row">
-              <button class="nnps-btn sm" data-bcopy="${idx}">📋 复制</button>
-              <button class="nnps-btn sm" data-bregen="${idx}" ${uiState.isGenerating ? 'disabled' : ''}>🔄 仅重生此条</button>
-              <button class="nnps-btn sm primary" data-bwrite="${idx}">📚 单独写入世界书</button>
-            </div>
+            ${entry.keysCleaned && entry.keysCleaned.length ? `
+              <div class="nnps-muted" style="font-size:11px;color:var(--nnps-warn);">🛡️ 已自动拦截绿灯常驻泛词：${escHtml(entry.keysCleaned.join('、'))}</div>
+            ` : ''}
+            ${entry.expanded ? `
+              <div>
+                <label class="nnps-label">条目标题</label>
+                <input class="nnps-input" style="padding:4px 8px;" data-btitle="${idx}" value="${escHtml(entry.title)}" placeholder="条目标题" />
+              </div>
+              <div class="nnps-grid-2">
+                <input class="nnps-input" style="padding:4px 8px;" data-bkeys="${idx}" value="${escHtml(entry.keys)}" placeholder="触发关键词（绿灯严禁填 {{user}}/{{char}}）" />
+                <select class="nnps-select" style="padding:4px 8px;" data-blight="${idx}">
+                  <option value="blue" ${entry.light !== 'green' ? 'selected' : ''}>🔵 蓝灯（常驻）</option>
+                  <option value="green" ${entry.light === 'green' ? 'selected' : ''}>🟢 绿灯（关键词触发）</option>
+                </select>
+              </div>
+              <div class="nnps-row" style="gap:6px;">
+                <select class="nnps-select" style="padding:4px 8px;flex:1;min-width:130px;font-size:12px;" data-bpos="${idx}">
+                  <option value="before_char" ${wbPosToUiVal(entry.position, entry.role) === 'before_char' ? 'selected' : ''}>角色定义前</option>
+                  <option value="after_char" ${wbPosToUiVal(entry.position, entry.role) === 'after_char' ? 'selected' : ''}>角色定义后</option>
+                  <option value="at_depth:user" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:user' ? 'selected' : ''}>👤 @D 用户侧 (user)</option>
+                  <option value="at_depth:system" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:system' ? 'selected' : ''}>⚙️ @D 系统 (system)</option>
+                  <option value="at_depth:assistant" ${wbPosToUiVal(entry.position, entry.role) === 'at_depth:assistant' ? 'selected' : ''}>🤖 @D AI侧 (assistant)</option>
+                </select>
+                <input class="nnps-input" type="number" min="0" max="99" style="width:74px;padding:4px 6px;font-size:12px;" data-bdepth="${idx}" value="${Number.isFinite(Number(entry.depth)) ? Number(entry.depth) : 4}" title="插入深度 @D" placeholder="深度" />
+                <input class="nnps-input" type="number" min="0" max="9999" style="width:82px;padding:4px 6px;font-size:12px;" data-border="${idx}" value="${Number.isFinite(Number(entry.order)) ? Number(entry.order) : 100}" title="顺序 Order" placeholder="顺序" />
+              </div>
+              <textarea class="nnps-textarea" style="min-height:96px;font-size:12px;" data-bcontent="${idx}">${escHtml(entry.content)}</textarea>
+              <div class="nnps-row">
+                <button type="button" class="nnps-btn sm" data-bcopy="${idx}">📋 复制</button>
+                <button type="button" class="nnps-btn sm" data-bregen="${idx}" ${uiState.isGenerating ? 'disabled' : ''}>🔄 仅重生此条</button>
+                <button type="button" class="nnps-btn sm primary" data-bwrite="${idx}">📚 单独写入世界书</button>
+              </div>
+            ` : ''}
           </div>
         `).join('')}
       </div>
@@ -4338,7 +4546,7 @@ ${placementDirective}`;
     const otherTitles = uiState.batchEntries.filter((_, i) => i !== idx).map(e => e.title).join('、');
     const sys = [
       (store.prompts.find(p => p.id === store.activePromptId) || DEFAULT_PROMPTS[0]).systemPrompt,
-      store.prefs.format === 'yaml' ? '输出纯 YAML 格式，不要多余废话。' : (store.templates.hybrid_guide || DEFAULT_TEMPLATES.hybrid_guide),
+      buildFormatRuleText(true),
       buildBannedRule()
     ].filter(Boolean).join('\n\n');
     const userP = `请**单独重新生成**以下这一条世界书条目，保持与整体风格一致但换一个更精彩、更有质感的版本（避免与同批其他条目「${otherTitles}」重复）。直接输出正文：\n原条目标题：${item.title}\n原条目内容：\n${item.content}\n补充要求：${uiState.userInputText || '无'}`;
@@ -4361,16 +4569,18 @@ ${placementDirective}`;
 
   async function runCleanBannedWords() {
     if (uiState.isGenerating || !uiState.outputText.trim()) return;
-    const hits = findHitBannedWords(uiState.outputText, store.prefs.bannedWords);
-    if (!hits.length) return showToast('当前文本未命中禁词');
-    const sys = `你是一位严谨的文本校对编辑。请只改写原文中命中以下禁词/禁句的句子：${hits.join('、')}。\n要求：1. 彻底消除这些词或句式（如破折号改为逗号/句号，“不是……是”改为直接陈述）；2. 严禁删改其他未命中禁词的字段、格式和设定；3. 直接输出完整修改后的正文，不要任何说明。`;
+    const rules = String(store.prefs.bannedWords || '').trim();
+    if (!rules) return showToast('请先填写负面禁用提示词规则');
+    const hits = findHitBannedWords(uiState.outputText, rules);
+    const hitHint = hits.length ? `\n其中已检测到的高危字面词/句式：${hits.join('、')}，必须全部彻底替换消除。` : '';
+    const sys = `你是一位严谨的文本精修编辑。请严格对照以下【负面禁用提示词】对原文进行局部清洗改写：\n${rules}${hitHint}\n\n要求：\n1. 只改写违背上述负面规则的措辞、油腻表达、AI 味套话或冗余句式；\n2. 严禁删改原有的核心设定、字段键名、排版格式和数值；\n3. 直接输出完整清洗后的正文，不要任何解释。`;
     uiState.isGenerating = true;
     renderModal();
     try {
       const res = (await callAI({ systemPrompt: sys, userPrompt: uiState.outputText })).trim();
       if (res) {
         uiState.outputText = res;
-        showToast('已完成禁词局部清洗！', 'success');
+        showToast('已按负面禁用规则完成重洗！', 'success');
       }
     } catch (err) {
       if (err && err.name === 'AbortError') showToast('已停止生成'); else { uiState.lastError = diagnoseApiError(err); showToast(uiState.lastError.summary, 'error'); }
@@ -4475,7 +4685,101 @@ ${placementDirective}`;
     const bindVal = (sel, fn) => { const el = modal.querySelector(sel); if (el) el.onchange = () => fn(el.value); };
     const bindIn = (sel, fn) => { const el = modal.querySelector(sel); if (el) el.oninput = () => fn(el.value); };
 
-    bindVal('#nnps-format-sel', v => { store.prefs.format = v; saveStore(); });
+    bindVal('#nnps-format-sel', v => { store.prefs.format = v; saveStore(); renderModal(); });
+    bindIn('#nnps-custom-format-ta', v => {
+      store.prefs.customFormatText = v;
+      if (store.activeCustomFormatId) {
+        const cf = (store.customFormats || []).find(x => x.id === store.activeCustomFormatId);
+        if (cf) cf.text = v;
+      }
+      saveStore();
+    });
+    bindVal('#nnps-custom-fmt-sel', id => {
+      store.activeCustomFormatId = id;
+      const cf = (store.customFormats || []).find(x => x.id === id);
+      if (cf) store.prefs.customFormatText = cf.text;
+      saveStore();
+      renderModal();
+    });
+    const newFmtBtn = modal.querySelector('#nnps-new-fmt');
+    if (newFmtBtn) newFmtBtn.onclick = () => {
+      const txt = String(store.prefs.customFormatText || '').trim();
+      if (!txt) return showToast('请先在下方填写自定义格式要求或范例骨架', 'error');
+      const name = (WIN.prompt('给这套自定义格式起个名字：', `自定义格式 ${(store.customFormats || []).length + 1}`) || '').trim();
+      if (!name) return;
+      const id = 'cfmt_' + Date.now();
+      store.customFormats = store.customFormats || [];
+      store.customFormats.push({ id, name, text: txt });
+      store.activeCustomFormatId = id;
+      saveStore();
+      showToast(`已保存格式模板「${name}」`, 'success');
+      renderModal();
+    };
+    const delFmtBtn = modal.querySelector('#nnps-del-fmt');
+    if (delFmtBtn) delFmtBtn.onclick = () => {
+      if (!store.activeCustomFormatId) return;
+      store.customFormats = (store.customFormats || []).filter(x => x.id !== store.activeCustomFormatId);
+      store.activeCustomFormatId = '';
+      saveStore();
+      showToast('已删除该自定义格式模板');
+      renderModal();
+    };
+
+    // 一键快捷场景预设
+    modal.querySelectorAll('[data-applyscene]').forEach(btn => {
+      btn.onclick = () => {
+        const sp = (store.scenePresets || []).find(x => x.id === btn.getAttribute('data-applyscene'));
+        if (!sp || !sp.config) return;
+        const c = sp.config;
+        if (c.targetType) uiState.targetType = c.targetType;
+        if (c.actionMode) uiState.actionMode = c.actionMode;
+        if (c.wbTaskMode) uiState.wbTaskMode = c.wbTaskMode;
+        if (c.format) store.prefs.format = c.format;
+        if (c.batchCount) store.prefs.batchCount = c.batchCount;
+        if (c.wbLightPref) store.prefs.wbLightPref = c.wbLightPref;
+        if (c.defaultCharGender !== undefined) store.prefs.defaultCharGender = c.defaultCharGender;
+        if (c.bannedSetId) {
+          const b = store.bannedSets.find(x => x.id === c.bannedSetId);
+          if (b) { store.activeBannedSetId = b.id; store.prefs.bannedWords = b.words; }
+        }
+        saveStore();
+        showToast(`已切换场景「${sp.name}」`, 'success');
+        renderModal();
+      };
+    });
+    modal.querySelectorAll('[data-delscene]').forEach(btn => {
+      btn.onclick = () => {
+        const id = btn.getAttribute('data-delscene');
+        store.scenePresets = (store.scenePresets || []).filter(x => x.id !== id || x.builtin);
+        saveStore();
+        showToast('已删除该自定义场景');
+        renderModal();
+      };
+    });
+    const saveSceneBtn = modal.querySelector('#nnps-save-scene');
+    if (saveSceneBtn) saveSceneBtn.onclick = () => {
+      const name = (WIN.prompt('给当前快捷场景起个名字（如：写现代闺蜜 / 世界书扩写）：', `我的场景 ${(store.scenePresets || []).length + 1}`) || '').trim();
+      if (!name) return;
+      store.scenePresets = store.scenePresets || [];
+      store.scenePresets.push({
+        id: 'scene_' + Date.now(),
+        name,
+        builtin: false,
+        config: {
+          targetType: uiState.targetType,
+          actionMode: uiState.actionMode,
+          wbTaskMode: uiState.wbTaskMode,
+          format: store.prefs.format,
+          batchCount: store.prefs.batchCount,
+          wbLightPref: store.prefs.wbLightPref,
+          defaultCharGender: store.prefs.defaultCharGender,
+          bannedSetId: store.activeBannedSetId
+        }
+      });
+      saveStore();
+      showToast(`已保存快捷场景「${name}」`, 'success');
+      renderModal();
+    };
     bindVal('#nnps-prompt-sel', v => { store.activePromptId = v; saveStore(); });
     bindVal('#nnps-pronoun-sel', v => { store.prefs.userPronoun = v; saveStore(); });
     const toggleCard2Btn = modal.querySelector('#nnps-toggle-card2');
@@ -4624,8 +4928,10 @@ ${placementDirective}`;
 
     const banPresetBtn = modal.querySelector('#nnps-add-cliche-ban');
     if (banPresetBtn) banPresetBtn.onclick = () => {
-      const cur = parseBannedWords(store.prefs.bannedWords);
-      syncActiveBanWords(Array.from(new Set([...cur, ...DEFAULT_BANNED_PRESET])).join(', '));
+      const cur = String(store.prefs.bannedWords || '').trim();
+      const add = DEFAULT_BANNED_SETS[0].words;
+      syncActiveBanWords(cur ? (cur.includes('高频 AI 味套话') ? cur : cur + '\n' + add) : add);
+      showToast('已追加常用去 AI 味规则', 'success');
       renderModal();
     };
     const clearBanBtn = modal.querySelector('#nnps-clear-ban');
@@ -4756,7 +5062,23 @@ ${placementDirective}`;
     const focusBtn = modal.querySelector('#nnps-toggle-focus');
     if (focusBtn) focusBtn.onclick = () => { uiState.focusOutput = !uiState.focusOutput; renderModal(); };
 
+    // 改前/改后对比视图切换
+    const toggleDiffBtn = modal.querySelector('#nnps-toggle-diff');
+    if (toggleDiffBtn) toggleDiffBtn.onclick = () => { uiState.showOutputDiff = !uiState.showOutputDiff; renderModal(); };
+
     // 批量卡片事件
+    const batchExpandAll = modal.querySelector('#nnps-batch-expand-all');
+    if (batchExpandAll) batchExpandAll.onclick = () => {
+      const allExp = uiState.batchEntries.every(e => e.expanded);
+      uiState.batchEntries.forEach(e => { e.expanded = !allExp; });
+      renderModal();
+    };
+    modal.querySelectorAll('[data-btoggle]').forEach(btn => {
+      btn.onclick = () => {
+        const i = Number(btn.getAttribute('data-btoggle'));
+        if (uiState.batchEntries[i]) { uiState.batchEntries[i].expanded = !uiState.batchEntries[i].expanded; renderModal(); }
+      };
+    });
     const batchToggleAll = modal.querySelector('#nnps-batch-toggle-all');
     if (batchToggleAll) batchToggleAll.onclick = () => {
       const allSel = uiState.batchEntries.every(e => e.selected);
