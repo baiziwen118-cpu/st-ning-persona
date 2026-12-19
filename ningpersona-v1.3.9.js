@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.8';
+  const VERSION = '1.3.9';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -1343,6 +1343,49 @@ Protagonist_Position:
       }
 
       return { hasNingWb: true, favorites: favSet, folders };
+    } catch (_) {
+      return empty;
+    }
+  }
+
+  // 读取「世界书管理 (ningwb)」中指定世界书的文件夹分组与预设方案（无感联动，未安装时优雅回退）
+  function readNingWbBookLayout(bookName) {
+    const empty = { hasNingWb: false, folders: [], presets: [] };
+    if (!bookName) return empty;
+    try {
+      let raw = null;
+      const th = getTH();
+      if (th && typeof th.getVariables === 'function') {
+        try {
+          const gVars = th.getVariables({ type: 'global' });
+          if (gVars && gVars[NINGWB_STORAGE_KEY]) {
+            raw = typeof gVars[NINGWB_STORAGE_KEY] === 'string'
+              ? gVars[NINGWB_STORAGE_KEY]
+              : JSON.stringify(gVars[NINGWB_STORAGE_KEY]);
+          }
+        } catch (_) {}
+      }
+      if (!raw) raw = WIN.localStorage.getItem(NINGWB_STORAGE_KEY);
+      if (!raw) return empty;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return empty;
+      const bookData = parsed.books && parsed.books[bookName];
+      if (!bookData || typeof bookData !== 'object') return { hasNingWb: true, folders: [], presets: [] };
+      const folders = Array.isArray(bookData.folders)
+        ? bookData.folders.map(f => ({
+            id: String(f.id || ''),
+            name: String(f.name || '未命名文件夹'),
+            uids: Array.isArray(f.uids) ? f.uids.map(u => String(u)) : []
+          }))
+        : [];
+      const presets = Array.isArray(bookData.presets)
+        ? bookData.presets.map(p => ({
+            id: String(p.id || ''),
+            name: String(p.name || '未命名预设'),
+            rules: p.rules && typeof p.rules === 'object' ? p.rules : {}
+          }))
+        : [];
+      return { hasNingWb: true, folders, presets };
     } catch (_) {
       return empty;
     }
@@ -3316,6 +3359,7 @@ ${placementDirective}`;
           <button class="nnps-btn sm" id="nnps-copy-out">📋 复制全文</button>
           <button class="nnps-btn sm" id="nnps-write-user">✍️ 写回 {{user}}</button>
           <button class="nnps-btn sm" id="nnps-write-wb">📚 写入世界书</button>
+          <button class="nnps-btn sm" id="nnps-export-txt">📄 精选导出 TXT</button>
           <button class="nnps-btn sm" id="nnps-export-json">📦 导出 V3 JSON</button>
           <button class="nnps-btn sm" id="nnps-export-png">🖼️ 合成 PNG 卡</button>
           <button class="nnps-btn sm" id="nnps-save-his">💾 存历史</button>
@@ -4221,6 +4265,544 @@ ${placementDirective}`;
       };
     };
     overlayEl.appendChild(mask);
+    renderDlg();
+  }
+
+  async function openSelectiveTxtExportDialog() {
+    const studioHasContent = Boolean(
+      uiState.outputText.trim() || uiState.generatedPack.length || uiState.batchEntries.length ||
+      uiState.cardMeta.firstMes.trim() || (uiState.cardMeta.alternateGreetings || []).length
+    );
+    const curChar = getCurrentCharacterInfo();
+
+    const mask = DOC.createElement('div');
+    mask.className = 'nnps-subdialog-mask';
+
+    // 构建两个可选数据源：工坊当前成品 vs 酒馆当前角色卡
+    const buildStudioData = () => {
+      const mainDesc = uiState.generatedPack.length
+        ? uiState.generatedPack[0].content
+        : (uiState.batchEntries.length ? uiState.batchEntries[0].content : uiState.outputText);
+      let extraMods = [];
+      if (uiState.generatedPack.length > 1) extraMods = uiState.generatedPack.slice(1);
+      else if (uiState.batchEntries.length > 0) extraMods = uiState.batchEntries;
+      const greetings = [];
+      if (uiState.cardMeta.firstMes && uiState.cardMeta.firstMes.trim()) {
+        greetings.push({ id: 'g_main', label: '主开场白 (first_mes)', text: uiState.cardMeta.firstMes.trim(), checked: true, expanded: false });
+      }
+      (uiState.cardMeta.alternateGreetings || []).forEach((g, i) => {
+        if (String(g || '').trim()) {
+          greetings.push({ id: 'g_alt_' + i, label: `备选开场白 #${i + 1}`, text: String(g).trim(), checked: true, expanded: false });
+        }
+      });
+      return {
+        name: uiState.cardMeta.name || '未命名角色',
+        creator: uiState.cardMeta.creator || '',
+        version: uiState.cardMeta.version || '1.0',
+        tags: uiState.cardMeta.tags || '',
+        creatorNotes: uiState.cardMeta.creatorNotes || '',
+        description: mainDesc || '',
+        greetings,
+        studioWbItems: extraMods.map((m, i) => ({
+          uid: 'studio_' + i,
+          name: m.title || m.name || `条目 ${i + 1}`,
+          content: m.content || '',
+          light: m.light || (m.constant === false ? 'green' : 'blue'),
+          keys: m.keys || '',
+          position: m.position || '',
+          role: m.role || '',
+          depth: m.depth ?? 4,
+          enabled: true
+        }))
+      };
+    };
+
+    const buildCharData = () => {
+      if (!curChar) return null;
+      const descParts = [curChar.description];
+      if (curChar.personality) descParts.push(`# 性格\n${curChar.personality}`);
+      if (curChar.scenario) descParts.push(`# 场景\n${curChar.scenario}`);
+      const greetings = [];
+      if (curChar.first_mes && String(curChar.first_mes).trim()) {
+        greetings.push({ id: 'g_main', label: '主开场白 (first_mes)', text: String(curChar.first_mes).trim(), checked: true, expanded: false });
+      }
+      (curChar.alternate_greetings || []).forEach((g, i) => {
+        if (String(g || '').trim()) {
+          greetings.push({ id: 'g_alt_' + i, label: `备选开场白 #${i + 1}`, text: String(g).trim(), checked: true, expanded: false });
+        }
+      });
+      return {
+        name: curChar.name || '当前角色',
+        creator: curChar.creator || '',
+        version: curChar.character_version || '1.0',
+        tags: curChar.tags || '',
+        creatorNotes: curChar.creator_notes || '',
+        description: descParts.filter(Boolean).join('\n\n'),
+        greetings,
+        studioWbItems: []
+      };
+    };
+
+    const st = {
+      sourceMode: studioHasContent ? 'studio' : (curChar ? 'st_char' : 'studio'),
+      card: null,
+      fields: { name: true, creator: false, versionTags: true, creatorNotes: false, description: true },
+      greetingsOpen: true,
+      wbSource: '__studio__', // '__studio__' | '<bookName>' | '__none__'
+      wbBooks: [],
+      wbLoading: false,
+      wbEntries: [],
+      wbSelectedUids: new Set(),
+      wbExpandedUids: new Set(),
+      wbExpandedFolders: new Set(),
+      wbLayout: { hasNingWb: false, folders: [], presets: [] },
+      includeWbMeta: false,
+      stripPrivateBlocks: true,
+      replaceRulesText: '',
+      previewOpen: false,
+      manualPreviewText: null
+    };
+
+    const applySourceMode = async (mode) => {
+      st.sourceMode = mode;
+      st.card = mode === 'st_char' ? (buildCharData() || buildStudioData()) : buildStudioData();
+      st.manualPreviewText = null;
+      if (mode === 'studio' && st.card.studioWbItems.length > 0) {
+        st.wbSource = '__studio__';
+        st.wbEntries = st.card.studioWbItems;
+        st.wbSelectedUids = new Set(st.wbEntries.map(e => String(e.uid)));
+        st.wbLayout = { hasNingWb: false, folders: [], presets: [] };
+      } else if (st.wbBooks.length > 0) {
+        const defaultBook = st.wbBooks[0].name;
+        await selectWbBook(defaultBook);
+      } else {
+        st.wbSource = '__none__';
+        st.wbEntries = [];
+        st.wbSelectedUids = new Set();
+        st.wbLayout = { hasNingWb: false, folders: [], presets: [] };
+      }
+    };
+
+    const selectWbBook = async (val) => {
+      st.wbSource = val;
+      st.manualPreviewText = null;
+      st.wbExpandedUids.clear();
+      st.wbExpandedFolders.clear();
+      if (val === '__none__') {
+        st.wbEntries = [];
+        st.wbSelectedUids = new Set();
+        st.wbLayout = { hasNingWb: false, folders: [], presets: [] };
+        return;
+      }
+      if (val === '__studio__') {
+        st.wbEntries = st.card?.studioWbItems || [];
+        st.wbSelectedUids = new Set(st.wbEntries.map(e => String(e.uid)));
+        st.wbLayout = { hasNingWb: false, folders: [], presets: [] };
+        return;
+      }
+      st.wbLoading = true;
+      renderDlg();
+      const rawEntries = await fetchWorldbookEntries(val);
+      st.wbEntries = (rawEntries || []).map((e, i) => ({
+        uid: String(e.uid ?? i),
+        name: e.name || e.comment || `条目 #${i + 1}`,
+        content: e.content || '',
+        light: (e.strategy?.type === 'constant' || e.constant) ? 'blue' : 'green',
+        keys: Array.isArray(e.strategy?.keys) ? e.strategy.keys.join(', ') : (Array.isArray(e.key) ? e.key.join(', ') : ''),
+        position: e.position?.type || '',
+        role: e.position?.role || '',
+        depth: e.position?.depth ?? 4,
+        enabled: e.enabled !== false
+      }));
+      st.wbLayout = readNingWbBookLayout(val);
+      // 默认勾选已开启的条目
+      st.wbSelectedUids = new Set(st.wbEntries.filter(e => e.enabled).map(e => e.uid));
+      st.wbLoading = false;
+    };
+
+    const applyDesensitize = (text) => {
+      let out = String(text || '');
+      if (st.stripPrivateBlocks) {
+        out = out
+          .replace(/<!--\s*private\s*-->[\s\S]*?<!--\s*\/private\s*-->/gi, '')
+          .replace(/\[私密\][\s\S]*?\[\/私密\]/g, '')
+          .replace(/<private>[\s\S]*?<\/private>/gi, '');
+      }
+      const lines = String(st.replaceRulesText || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+      for (const ln of lines) {
+        const sepIdx = ln.includes('=>') ? ln.indexOf('=>') : ln.indexOf('->');
+        if (sepIdx <= 0) continue;
+        const from = ln.slice(0, sepIdx).trim();
+        const to = ln.slice(sepIdx + 2).trim();
+        if (from) out = out.split(from).join(to);
+      }
+      return out.replace(/\n{3,}/g, '\n\n').trim();
+    };
+
+    const compileTxt = () => {
+      const c = st.card || buildStudioData();
+      const blocks = [];
+      const headerLines = [];
+      if (st.fields.name && c.name) headerLines.push(`角色名称：${c.name}`);
+      if (st.fields.creator && c.creator) headerLines.push(`作者署名：${c.creator}`);
+      if (st.fields.versionTags) {
+        if (c.version) headerLines.push(`版本：v${c.version}`);
+        if (c.tags) headerLines.push(`标签：${c.tags}`);
+      }
+      if (headerLines.length) blocks.push(`【基础信息】\n${headerLines.join('\n')}`);
+      if (st.fields.creatorNotes && c.creatorNotes.trim()) {
+        blocks.push(`【作者注释】\n${c.creatorNotes.trim()}`);
+      }
+      if (st.fields.description && c.description.trim()) {
+        blocks.push(`【角色主设定】\n${c.description.trim()}`);
+      }
+
+      const selGreetings = (c.greetings || []).filter(g => g.checked);
+      if (selGreetings.length) {
+        const gText = selGreetings.map(g => `--- ${g.label} ---\n${g.text}`).join('\n\n');
+        blocks.push(`【开场白（共 ${selGreetings.length} 条）】\n${gText}`);
+      }
+
+      const selEntries = st.wbEntries.filter(e => st.wbSelectedUids.has(e.uid));
+      if (selEntries.length) {
+        const bookLabel = st.wbSource === '__studio__' ? '工坊生成条目' : st.wbSource;
+        const wbText = selEntries.map(e => {
+          const metaLine = st.includeWbMeta
+            ? `（${e.light === 'green' ? '绿灯' : '蓝灯'}${e.keys ? `｜触发词：${e.keys}` : ''}${e.position ? `｜${wbPosLabel(e.position, e.role, e.depth)}` : ''}）`
+            : '';
+          return `--- ${e.name}${metaLine} ---\n${e.content.trim()}`;
+        }).join('\n\n');
+        blocks.push(`【世界书设定 · ${bookLabel}（共 ${selEntries.length} 条）】\n${wbText}`);
+      }
+
+      const raw = blocks.join('\n\n==============================\n\n');
+      return applyDesensitize(raw);
+    };
+
+    const renderEntryRowHtml = (e) => {
+      const checked = st.wbSelectedUids.has(e.uid);
+      const exp = st.wbExpandedUids.has(e.uid);
+      return `
+        <div style="border-bottom:1px solid var(--nnps-border);padding:5px 6px;">
+          <div class="nnps-row" style="justify-content:space-between;align-items:center;gap:6px;">
+            <label class="nnps-row" style="cursor:pointer;flex:1;min-width:0;gap:6px;">
+              <input type="checkbox" data-txte="${escHtml(e.uid)}" ${checked ? 'checked' : ''} />
+              <span style="font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(e.name)}</span>
+            </label>
+            <div class="nnps-row" style="gap:4px;flex-shrink:0;">
+              <span class="nnps-badge">${e.light === 'green' ? '🟢' : '🔵'}</span>
+              <span class="nnps-badge">${estimateTokens(e.content)}t</span>
+              <button type="button" class="nnps-btn sm" data-txteprev="${escHtml(e.uid)}" style="padding:1px 6px;font-size:10.5px;">${exp ? '收起' : '👁️'}</button>
+            </div>
+          </div>
+          ${exp ? `<pre class="nnps-pre" style="margin-top:5px;max-height:140px;font-size:11px;white-space:pre-wrap;">${escHtml(e.content || '(空)')}</pre>` : ''}
+        </div>
+      `;
+    };
+
+    const renderWbEntriesTreeHtml = () => {
+      if (st.wbLoading) return '<div class="nnps-muted" style="padding:8px;">正在读取世界书条目...</div>';
+      if (!st.wbEntries.length) return '<div class="nnps-muted" style="padding:8px;">当前无可选世界书条目</div>';
+
+      const folders = st.wbLayout.folders || [];
+      if (!folders.length) {
+        return `<div style="max-height:210px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${st.wbEntries.map(renderEntryRowHtml).join('')}</div>`;
+      }
+
+      const entryMap = new Map(st.wbEntries.map(e => [e.uid, e]));
+      const grouped = new Set();
+      const blocks = [];
+      for (const f of folders) {
+        const members = f.uids.map(u => entryMap.get(u)).filter(Boolean);
+        if (!members.length) continue;
+        members.forEach(m => grouped.add(m.uid));
+        const selInFolder = members.filter(m => st.wbSelectedUids.has(m.uid)).length;
+        const allChecked = selInFolder === members.length;
+        const fOpen = st.wbExpandedFolders.has(f.id);
+        blocks.push(`
+          <div style="border-bottom:1px solid var(--nnps-border);">
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;padding:6px 8px;background:var(--nnps-surface-2);">
+              <label class="nnps-row" style="cursor:pointer;flex:1;min-width:0;gap:6px;">
+                <input type="checkbox" data-txtfolder="${escHtml(f.id)}" ${allChecked ? 'checked' : ''} />
+                <span style="font-weight:700;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">📁 ${escHtml(f.name)}</span>
+              </label>
+              <div class="nnps-row" style="gap:4px;flex-shrink:0;">
+                <span class="nnps-badge accent">${selInFolder}/${members.length}</span>
+                <button type="button" class="nnps-btn sm" data-txtftoggle="${escHtml(f.id)}" style="padding:1px 7px;font-size:11px;">${fOpen ? '▲ 收起' : '▼ 展开'}</button>
+              </div>
+            </div>
+            ${fOpen ? `<div style="padding-left:10px;">${members.map(renderEntryRowHtml).join('')}</div>` : ''}
+          </div>
+        `);
+      }
+
+      const ungrouped = st.wbEntries.filter(e => !grouped.has(e.uid));
+      if (ungrouped.length) {
+        const selUn = ungrouped.filter(m => st.wbSelectedUids.has(m.uid)).length;
+        const allUn = selUn === ungrouped.length;
+        const unOpen = st.wbExpandedFolders.has('__ungrouped__');
+        blocks.push(`
+          <div>
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;padding:6px 8px;background:var(--nnps-surface-2);">
+              <label class="nnps-row" style="cursor:pointer;flex:1;min-width:0;gap:6px;">
+                <input type="checkbox" data-txtfolder="__ungrouped__" ${allUn ? 'checked' : ''} />
+                <span style="font-weight:700;font-size:12px;">📄 未分组条目</span>
+              </label>
+              <div class="nnps-row" style="gap:4px;flex-shrink:0;">
+                <span class="nnps-badge accent">${selUn}/${ungrouped.length}</span>
+                <button type="button" class="nnps-btn sm" data-txtftoggle="__ungrouped__" style="padding:1px 7px;font-size:11px;">${unOpen ? '▲ 收起' : '▼ 展开'}</button>
+              </div>
+            </div>
+            ${unOpen ? `<div style="padding-left:10px;">${ungrouped.map(renderEntryRowHtml).join('')}</div>` : ''}
+          </div>
+        `);
+      }
+
+      return `<div style="max-height:240px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${blocks.join('')}</div>`;
+    };
+
+    const renderDlg = () => {
+      const c = st.card || buildStudioData();
+      const gList = c.greetings || [];
+      const gSelCount = gList.filter(g => g.checked).length;
+      const compiled = st.manualPreviewText !== null ? st.manualPreviewText : compileTxt();
+
+      mask.innerHTML = `
+        <div class="nnps-subdialog" style="max-width:600px;">
+          <div class="nnps-card-title">
+            <span>📄 精选导出 TXT（分享 / 脱敏版）</span>
+            <button type="button" class="nnps-btn sm" id="nnps-txt-close">✕</button>
+          </div>
+          <div class="nnps-row" style="align-items:center;gap:6px;">
+            <span class="nnps-muted">数据来源：</span>
+            <button type="button" class="nnps-pill ${st.sourceMode === 'studio' ? 'active' : ''}" data-txtsrc="studio">✨ 工坊当前成品</button>
+            ${curChar ? `<button type="button" class="nnps-pill ${st.sourceMode === 'st_char' ? 'active' : ''}" data-txtsrc="st_char">🎭 酒馆当前角色 (${escHtml(curChar.name)})</button>` : ''}
+          </div>
+
+          <!-- 1. 角色卡基础内容勾选 -->
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-surface-2);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-label" style="margin:0;">🎭 1. 角色卡内容（取消勾选即可隐藏私密项）</div>
+            <div class="nnps-row" style="gap:10px;">
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" data-txtf="name" ${st.fields.name ? 'checked' : ''} /> 角色名</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" data-txtf="creator" ${st.fields.creator ? 'checked' : ''} /> 作者署名</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" data-txtf="versionTags" ${st.fields.versionTags ? 'checked' : ''} /> 版本与标签</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" data-txtf="creatorNotes" ${st.fields.creatorNotes ? 'checked' : ''} /> 作者注释</label>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;"><input type="checkbox" data-txtf="description" ${st.fields.description ? 'checked' : ''} /> 主卡设定 (${estimateTokens(c.description)}t)</label>
+            </div>
+          </div>
+
+          <!-- 2. 开场白勾选（默认全部折叠，点击预览） -->
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-surface-2);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;">
+              <span class="nnps-label" style="margin:0;">💬 2. 开场白（已选 ${gSelCount}/${gList.length} 条 · 默认折叠）</span>
+              ${gList.length ? `
+                <div class="nnps-row" style="gap:4px;">
+                  <button type="button" class="nnps-btn sm" id="nnps-txt-gall" style="padding:2px 7px;font-size:11px;">全选</button>
+                  <button type="button" class="nnps-btn sm" id="nnps-txt-gnone" style="padding:2px 7px;font-size:11px;">全不选</button>
+                  <button type="button" class="nnps-btn sm" id="nnps-txt-gmain" style="padding:2px 7px;font-size:11px;">仅主开场白</button>
+                </div>
+              ` : ''}
+            </div>
+            ${!gList.length ? `<div class="nnps-muted" style="font-size:11.5px;">当前无开场白内容</div>` : `
+              <div style="max-height:190px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">
+                ${gList.map((g, idx) => `
+                  <div style="border-bottom:1px solid var(--nnps-border);padding:5px 7px;">
+                    <div class="nnps-row" style="justify-content:space-between;align-items:center;gap:6px;">
+                      <label class="nnps-row" style="cursor:pointer;flex:1;min-width:0;gap:6px;">
+                        <input type="checkbox" data-txtg="${idx}" ${g.checked ? 'checked' : ''} />
+                        <span style="font-size:12px;font-weight:600;flex-shrink:0;">${escHtml(g.label)}</span>
+                        <span class="nnps-muted" style="font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(g.text.replace(/\s+/g, ' ').slice(0, 26))}…</span>
+                      </label>
+                      <div class="nnps-row" style="gap:4px;flex-shrink:0;">
+                        <span class="nnps-badge">${g.text.length}字</span>
+                        <button type="button" class="nnps-btn sm" data-txtgprev="${idx}" style="padding:1px 7px;font-size:11px;">${g.expanded ? '▲ 收起' : '👁️ 预览'}</button>
+                      </div>
+                    </div>
+                    ${g.expanded ? `<pre class="nnps-pre" style="margin-top:5px;max-height:150px;font-size:11.5px;white-space:pre-wrap;">${escHtml(g.text)}</pre>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+
+          <!-- 3. 世界书条目勾选（联动 ningwb 收藏 / 文件夹 / 预设） -->
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-surface-2);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;">
+              <span class="nnps-label" style="margin:0;">📚 3. 世界书条目（已选 ${st.wbSelectedUids.size}/${st.wbEntries.length} 条${st.wbLayout.hasNingWb ? ' · 🔗已联动世界书管理' : ''}）</span>
+              <div class="nnps-row" style="gap:4px;">
+                <button type="button" class="nnps-btn sm" id="nnps-txt-wball" style="padding:2px 7px;font-size:11px;">全选</button>
+                <button type="button" class="nnps-btn sm" id="nnps-txt-wbnone" style="padding:2px 7px;font-size:11px;">全不选</button>
+              </div>
+            </div>
+            <div class="nnps-row" style="gap:6px;align-items:center;">
+              <select class="nnps-select" id="nnps-txt-wbbook" style="flex:1;min-width:140px;padding:5px 8px;font-size:12px;">
+                <option value="__none__" ${st.wbSource === '__none__' ? 'selected' : ''}>— 不导出世界书条目 —</option>
+                ${(c.studioWbItems || []).length ? `<option value="__studio__" ${st.wbSource === '__studio__' ? 'selected' : ''}>✨ 本次工坊生成条目 (${c.studioWbItems.length}条)</option>` : ''}
+                ${st.wbBooks.map(b => `<option value="${escHtml(b.name)}" ${st.wbSource === b.name ? 'selected' : ''}>${b.badges.length ? '[' + b.badges.join('/') + '] ' : ''}${escHtml(b.name)}</option>`).join('')}
+              </select>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;white-space:nowrap;">
+                <input type="checkbox" id="nnps-txt-wbmeta" ${st.includeWbMeta ? 'checked' : ''} /> 附带灯色/触发词
+              </label>
+            </div>
+            ${st.wbLayout.presets && st.wbLayout.presets.length ? `
+              <div class="nnps-row" style="gap:4px;align-items:center;">
+                <span class="nnps-muted" style="font-size:11px;">⚡ 按世界书管理预设勾选：</span>
+                ${st.wbLayout.presets.map(p => `<button type="button" class="nnps-pill" style="padding:2px 8px;font-size:11px;" data-txtwbpreset="${escHtml(p.id)}">${escHtml(p.name)}</button>`).join('')}
+              </div>
+            ` : ''}
+            ${st.wbSource !== '__none__' ? renderWbEntriesTreeHtml() : ''}
+          </div>
+
+          <!-- 4. 防泄露脱敏 & 最终预览 -->
+          <div style="padding:8px 10px;border-radius:10px;background:var(--nnps-surface-2);border:1px solid var(--nnps-border);display:flex;flex-direction:column;gap:6px;">
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;">
+              <span class="nnps-label" style="margin:0;">🛡️ 4. 防泄露脱敏替换（选填）</span>
+              <label style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;cursor:pointer;">
+                <input type="checkbox" id="nnps-txt-strippriv" ${st.stripPrivateBlocks ? 'checked' : ''} /> 自动剔除 [私密]...[/私密]
+              </label>
+            </div>
+            <textarea class="nnps-textarea" id="nnps-txt-repl" style="min-height:48px;font-size:11.5px;" placeholder="每行一条替换规则，用 => 分隔，例如：&#10;我的小名 => {{user}}&#10;私密设定词 => [已隐藏]">${escHtml(st.replaceRulesText)}</textarea>
+            <div class="nnps-row" style="justify-content:space-between;align-items:center;">
+              <button type="button" class="nnps-btn sm" id="nnps-txt-toggleprev">${st.previewOpen ? '▲ 收起最终 TXT 预览' : '👁️ 展开预览 & 手动微调最终 TXT'}</button>
+              <span class="nnps-badge accent">最终约 ${compiled.length} 字 / ~${estimateTokens(compiled)} tok</span>
+            </div>
+            ${st.previewOpen ? `
+              <textarea class="nnps-textarea code" id="nnps-txt-preview-ta" style="min-height:150px;font-size:11.5px;">${escHtml(compiled)}</textarea>
+            ` : ''}
+          </div>
+
+          <div class="nnps-row" style="justify-content:flex-end;">
+            <button type="button" class="nnps-btn sm" id="nnps-txt-cancel">取消</button>
+            <button type="button" class="nnps-btn sm" id="nnps-txt-copy">📋 复制最终 TXT</button>
+            <button type="button" class="nnps-btn sm primary" id="nnps-txt-dl">📥 下载 .txt 文件</button>
+          </div>
+        </div>
+      `;
+
+      mask.querySelector('#nnps-txt-close').onclick = () => mask.remove();
+      mask.querySelector('#nnps-txt-cancel').onclick = () => mask.remove();
+      mask.querySelectorAll('[data-txtsrc]').forEach(btn => {
+        btn.onclick = async () => { await applySourceMode(btn.getAttribute('data-txtsrc')); renderDlg(); };
+      });
+      mask.querySelectorAll('[data-txtf]').forEach(chk => {
+        chk.onchange = () => { st.fields[chk.getAttribute('data-txtf')] = chk.checked; st.manualPreviewText = null; renderDlg(); };
+      });
+      mask.querySelectorAll('[data-txtg]').forEach(chk => {
+        chk.onchange = () => {
+          const i = Number(chk.getAttribute('data-txtg'));
+          if (st.card?.greetings?.[i]) { st.card.greetings[i].checked = chk.checked; st.manualPreviewText = null; renderDlg(); }
+        };
+      });
+      mask.querySelectorAll('[data-txtgprev]').forEach(btn => {
+        btn.onclick = () => {
+          const i = Number(btn.getAttribute('data-txtgprev'));
+          if (st.card?.greetings?.[i]) { st.card.greetings[i].expanded = !st.card.greetings[i].expanded; renderDlg(); }
+        };
+      });
+      const gAll = mask.querySelector('#nnps-txt-gall');
+      if (gAll) gAll.onclick = () => { (st.card?.greetings || []).forEach(g => { g.checked = true; }); st.manualPreviewText = null; renderDlg(); };
+      const gNone = mask.querySelector('#nnps-txt-gnone');
+      if (gNone) gNone.onclick = () => { (st.card?.greetings || []).forEach(g => { g.checked = false; }); st.manualPreviewText = null; renderDlg(); };
+      const gMain = mask.querySelector('#nnps-txt-gmain');
+      if (gMain) gMain.onclick = () => { (st.card?.greetings || []).forEach(g => { g.checked = g.id === 'g_main'; }); st.manualPreviewText = null; renderDlg(); };
+
+      const wbSel = mask.querySelector('#nnps-txt-wbbook');
+      if (wbSel) wbSel.onchange = async () => { await selectWbBook(wbSel.value); renderDlg(); };
+      const wbMetaChk = mask.querySelector('#nnps-txt-wbmeta');
+      if (wbMetaChk) wbMetaChk.onchange = () => { st.includeWbMeta = wbMetaChk.checked; st.manualPreviewText = null; renderDlg(); };
+      const wbAll = mask.querySelector('#nnps-txt-wball');
+      if (wbAll) wbAll.onclick = () => { st.wbSelectedUids = new Set(st.wbEntries.map(e => e.uid)); st.manualPreviewText = null; renderDlg(); };
+      const wbNone = mask.querySelector('#nnps-txt-wbnone');
+      if (wbNone) wbNone.onclick = () => { st.wbSelectedUids.clear(); st.manualPreviewText = null; renderDlg(); };
+
+      mask.querySelectorAll('[data-txtwbpreset]').forEach(btn => {
+        btn.onclick = () => {
+          const pid = btn.getAttribute('data-txtwbpreset');
+          const pr = (st.wbLayout.presets || []).find(p => p.id === pid);
+          if (!pr) return;
+          st.wbSelectedUids.clear();
+          st.wbEntries.forEach(e => {
+            if (pr.rules && pr.rules[e.uid] === 'on') st.wbSelectedUids.add(e.uid);
+          });
+          st.manualPreviewText = null;
+          showToast(`已按预设「${pr.name}」勾选 ${st.wbSelectedUids.size} 条`, 'success');
+          renderDlg();
+        };
+      });
+      mask.querySelectorAll('[data-txtfolder]').forEach(chk => {
+        chk.onchange = () => {
+          const fid = chk.getAttribute('data-txtfolder');
+          let targetUids = [];
+          if (fid === '__ungrouped__') {
+            const grouped = new Set();
+            (st.wbLayout.folders || []).forEach(f => f.uids.forEach(u => grouped.add(u)));
+            targetUids = st.wbEntries.filter(e => !grouped.has(e.uid)).map(e => e.uid);
+          } else {
+            const f = (st.wbLayout.folders || []).find(x => x.id === fid);
+            if (f) targetUids = f.uids;
+          }
+          targetUids.forEach(u => {
+            if (chk.checked) st.wbSelectedUids.add(u);
+            else st.wbSelectedUids.delete(u);
+          });
+          st.manualPreviewText = null;
+          renderDlg();
+        };
+      });
+      mask.querySelectorAll('[data-txtftoggle]').forEach(btn => {
+        btn.onclick = () => {
+          const fid = btn.getAttribute('data-txtftoggle');
+          if (st.wbExpandedFolders.has(fid)) st.wbExpandedFolders.delete(fid);
+          else st.wbExpandedFolders.add(fid);
+          renderDlg();
+        };
+      });
+      mask.querySelectorAll('[data-txte]').forEach(chk => {
+        chk.onchange = () => {
+          const u = chk.getAttribute('data-txte');
+          if (chk.checked) st.wbSelectedUids.add(u);
+          else st.wbSelectedUids.delete(u);
+          st.manualPreviewText = null;
+          renderDlg();
+        };
+      });
+      mask.querySelectorAll('[data-txteprev]').forEach(btn => {
+        btn.onclick = () => {
+          const u = btn.getAttribute('data-txteprev');
+          if (st.wbExpandedUids.has(u)) st.wbExpandedUids.delete(u);
+          else st.wbExpandedUids.add(u);
+          renderDlg();
+        };
+      });
+
+      const stripChk = mask.querySelector('#nnps-txt-strippriv');
+      if (stripChk) stripChk.onchange = () => { st.stripPrivateBlocks = stripChk.checked; st.manualPreviewText = null; renderDlg(); };
+      const replTa = mask.querySelector('#nnps-txt-repl');
+      if (replTa) replTa.oninput = () => { st.replaceRulesText = replTa.value; st.manualPreviewText = null; };
+      const prevToggle = mask.querySelector('#nnps-txt-toggleprev');
+      if (prevToggle) prevToggle.onclick = () => { st.previewOpen = !st.previewOpen; renderDlg(); };
+      const prevTa = mask.querySelector('#nnps-txt-preview-ta');
+      if (prevTa) prevTa.oninput = () => { st.manualPreviewText = prevTa.value; };
+
+      mask.querySelector('#nnps-txt-copy').onclick = async () => {
+        const finalTxt = st.manualPreviewText !== null ? st.manualPreviewText : compileTxt();
+        if (!finalTxt.trim()) return showToast('请至少勾选一项要导出的内容', 'error');
+        const ok = await copyText(finalTxt);
+        showToast(ok ? '已复制分享版 TXT 到剪贴板！' : '复制失败', ok ? 'success' : 'error');
+      };
+      mask.querySelector('#nnps-txt-dl').onclick = () => {
+        const finalTxt = st.manualPreviewText !== null ? st.manualPreviewText : compileTxt();
+        if (!finalTxt.trim()) return showToast('请至少勾选一项要导出的内容', 'error');
+        const safeName = (st.card?.name || 'character').replace(/[\\/:*?"<>|]/g, '_');
+        const blob = new Blob([finalTxt], { type: 'text/plain;charset=utf-8' });
+        downloadBlob(blob, `${safeName}_分享版.txt`);
+        showToast('精选分享版 TXT 已导出！', 'success');
+      };
+    };
+
+    overlayEl.appendChild(mask);
+    st.wbBooks = await listWorldbooksPrioritized();
+    await applySourceMode(st.sourceMode);
     renderDlg();
   }
 
@@ -5232,6 +5814,7 @@ ${placementDirective}`;
     };
     modal.querySelector('#nnps-write-user').onclick = openWriteUserPersonaDialog;
     modal.querySelector('#nnps-write-wb').onclick = () => openWriteWorldbookDialog(null);
+    modal.querySelector('#nnps-export-txt').onclick = () => openSelectiveTxtExportDialog();
     modal.querySelector('#nnps-export-json').onclick = () => openCardExportDialog('json');
     modal.querySelector('#nnps-export-png').onclick = () => openCardExportDialog('png');
     modal.querySelector('#nnps-save-his').onclick = () => {
