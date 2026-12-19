@@ -8,7 +8,7 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.3.9';
+  const VERSION = '1.3.10';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
@@ -3974,6 +3974,8 @@ ${placementDirective}`;
     let selectedAvatarUrl = '';
 
     const renderWu = () => {
+      const prevMaskTop = mask.scrollTop || 0;
+      const prevDlgTop = mask.querySelector('.nnps-subdialog')?.scrollTop || 0;
       mask.innerHTML = `
         <div class="nnps-subdialog">
           <div class="nnps-card-title">
@@ -4023,6 +4025,13 @@ ${placementDirective}`;
           </div>
         </div>
       `;
+      const restoreWuScroll = () => {
+        mask.scrollTop = prevMaskTop;
+        const dEl = mask.querySelector('.nnps-subdialog');
+        if (dEl) dEl.scrollTop = prevDlgTop;
+      };
+      restoreWuScroll();
+      WIN.requestAnimationFrame?.(restoreWuScroll);
       mask.querySelector('#nnps-wu-close').onclick = () => mask.remove();
       mask.querySelector('#nnps-wu-cancel').onclick = () => mask.remove();
       mask.querySelectorAll('[data-wumode]').forEach(btn => {
@@ -4109,6 +4118,9 @@ ${placementDirective}`;
     const singleContent = singleOverride ? singleOverride.content : uiState.outputText;
 
     const renderDlg = () => {
+      const prevMaskTop = mask.scrollTop || 0;
+      const prevDlgTop = mask.querySelector('.nnps-subdialog')?.scrollTop || 0;
+      const prevListTop = mask.querySelector('#nnps-dlg-wb-list')?.scrollTop || 0;
       mask.innerHTML = `
         <div class="nnps-subdialog">
           <div class="nnps-card-title">
@@ -4193,6 +4205,15 @@ ${placementDirective}`;
           </div>
         </div>
       `;
+      const restoreWbDlgScroll = () => {
+        mask.scrollTop = prevMaskTop;
+        const dEl = mask.querySelector('.nnps-subdialog');
+        if (dEl) dEl.scrollTop = prevDlgTop;
+        const lEl = mask.querySelector('#nnps-dlg-wb-list');
+        if (lEl) lEl.scrollTop = prevListTop;
+      };
+      restoreWbDlgScroll();
+      WIN.requestAnimationFrame?.(restoreWbDlgScroll);
       mask.querySelector('#nnps-dlg-close').onclick = () => mask.remove();
       mask.querySelector('#nnps-dlg-cancel').onclick = () => mask.remove();
       mask.querySelectorAll('[data-dlgfolder]').forEach(btn => {
@@ -4506,7 +4527,7 @@ ${placementDirective}`;
 
       const folders = st.wbLayout.folders || [];
       if (!folders.length) {
-        return `<div style="max-height:210px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${st.wbEntries.map(renderEntryRowHtml).join('')}</div>`;
+        return `<div id="nnps-txt-wbscroll" style="max-height:210px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${st.wbEntries.map(renderEntryRowHtml).join('')}</div>`;
       }
 
       const entryMap = new Map(st.wbEntries.map(e => [e.uid, e]));
@@ -4558,10 +4579,14 @@ ${placementDirective}`;
         `);
       }
 
-      return `<div style="max-height:240px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${blocks.join('')}</div>`;
+      return `<div id="nnps-txt-wbscroll" style="max-height:240px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">${blocks.join('')}</div>`;
     };
 
-    const renderDlg = () => {
+    const renderDlg = (opts = {}) => {
+      const prevMaskTop = opts.resetAllScroll ? 0 : (mask.scrollTop || 0);
+      const prevDlgTop = opts.resetAllScroll ? 0 : (mask.querySelector('.nnps-subdialog')?.scrollTop || 0);
+      const prevGTop = opts.resetAllScroll ? 0 : (mask.querySelector('#nnps-txt-gscroll')?.scrollTop || 0);
+      const prevWbTop = (opts.resetAllScroll || opts.resetWbScroll) ? 0 : (mask.querySelector('#nnps-txt-wbscroll')?.scrollTop || 0);
       const c = st.card || buildStudioData();
       const gList = c.greetings || [];
       const gSelCount = gList.filter(g => g.checked).length;
@@ -4604,7 +4629,7 @@ ${placementDirective}`;
               ` : ''}
             </div>
             ${!gList.length ? `<div class="nnps-muted" style="font-size:11.5px;">当前无开场白内容</div>` : `
-              <div style="max-height:190px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">
+              <div id="nnps-txt-gscroll" style="max-height:190px;overflow:auto;border:1px solid var(--nnps-border);border-radius:8px;background:var(--nnps-input-bg);">
                 ${gList.map((g, idx) => `
                   <div style="border-bottom:1px solid var(--nnps-border);padding:5px 7px;">
                     <div class="nnps-row" style="justify-content:space-between;align-items:center;gap:6px;">
@@ -4664,7 +4689,7 @@ ${placementDirective}`;
             <textarea class="nnps-textarea" id="nnps-txt-repl" style="min-height:48px;font-size:11.5px;" placeholder="每行一条替换规则，用 => 分隔，例如：&#10;我的小名 => {{user}}&#10;私密设定词 => [已隐藏]">${escHtml(st.replaceRulesText)}</textarea>
             <div class="nnps-row" style="justify-content:space-between;align-items:center;">
               <button type="button" class="nnps-btn sm" id="nnps-txt-toggleprev">${st.previewOpen ? '▲ 收起最终 TXT 预览' : '👁️ 展开预览 & 手动微调最终 TXT'}</button>
-              <span class="nnps-badge accent">最终约 ${compiled.length} 字 / ~${estimateTokens(compiled)} tok</span>
+              <span class="nnps-badge accent" id="nnps-txt-stat">最终约 ${compiled.length} 字 / ~${estimateTokens(compiled)} tok</span>
             </div>
             ${st.previewOpen ? `
               <textarea class="nnps-textarea code" id="nnps-txt-preview-ta" style="min-height:150px;font-size:11.5px;">${escHtml(compiled)}</textarea>
@@ -4679,10 +4704,21 @@ ${placementDirective}`;
         </div>
       `;
 
+      const restoreTxtScroll = () => {
+        mask.scrollTop = prevMaskTop;
+        const dEl = mask.querySelector('.nnps-subdialog');
+        if (dEl) dEl.scrollTop = prevDlgTop;
+        const gEl = mask.querySelector('#nnps-txt-gscroll');
+        if (gEl) gEl.scrollTop = prevGTop;
+        const wbEl = mask.querySelector('#nnps-txt-wbscroll');
+        if (wbEl) wbEl.scrollTop = prevWbTop;
+      };
+      restoreTxtScroll();
+      WIN.requestAnimationFrame?.(restoreTxtScroll);
       mask.querySelector('#nnps-txt-close').onclick = () => mask.remove();
       mask.querySelector('#nnps-txt-cancel').onclick = () => mask.remove();
       mask.querySelectorAll('[data-txtsrc]').forEach(btn => {
-        btn.onclick = async () => { await applySourceMode(btn.getAttribute('data-txtsrc')); renderDlg(); };
+        btn.onclick = async () => { await applySourceMode(btn.getAttribute('data-txtsrc')); renderDlg({ resetAllScroll: true }); };
       });
       mask.querySelectorAll('[data-txtf]').forEach(chk => {
         chk.onchange = () => { st.fields[chk.getAttribute('data-txtf')] = chk.checked; st.manualPreviewText = null; renderDlg(); };
@@ -4707,7 +4743,7 @@ ${placementDirective}`;
       if (gMain) gMain.onclick = () => { (st.card?.greetings || []).forEach(g => { g.checked = g.id === 'g_main'; }); st.manualPreviewText = null; renderDlg(); };
 
       const wbSel = mask.querySelector('#nnps-txt-wbbook');
-      if (wbSel) wbSel.onchange = async () => { await selectWbBook(wbSel.value); renderDlg(); };
+      if (wbSel) wbSel.onchange = async () => { await selectWbBook(wbSel.value); renderDlg({ resetWbScroll: true }); };
       const wbMetaChk = mask.querySelector('#nnps-txt-wbmeta');
       if (wbMetaChk) wbMetaChk.onchange = () => { st.includeWbMeta = wbMetaChk.checked; st.manualPreviewText = null; renderDlg(); };
       const wbAll = mask.querySelector('#nnps-txt-wball');
@@ -4778,7 +4814,15 @@ ${placementDirective}`;
       const stripChk = mask.querySelector('#nnps-txt-strippriv');
       if (stripChk) stripChk.onchange = () => { st.stripPrivateBlocks = stripChk.checked; st.manualPreviewText = null; renderDlg(); };
       const replTa = mask.querySelector('#nnps-txt-repl');
-      if (replTa) replTa.oninput = () => { st.replaceRulesText = replTa.value; st.manualPreviewText = null; };
+      if (replTa) replTa.oninput = () => {
+        st.replaceRulesText = replTa.value;
+        st.manualPreviewText = null;
+        const nextTxt = compileTxt();
+        const statEl = mask.querySelector('#nnps-txt-stat');
+        if (statEl) statEl.textContent = `最终约 ${nextTxt.length} 字 / ~${estimateTokens(nextTxt)} tok`;
+        const pTa = mask.querySelector('#nnps-txt-preview-ta');
+        if (pTa) pTa.value = nextTxt;
+      };
       const prevToggle = mask.querySelector('#nnps-txt-toggleprev');
       if (prevToggle) prevToggle.onclick = () => { st.previewOpen = !st.previewOpen; renderDlg(); };
       const prevTa = mask.querySelector('#nnps-txt-preview-ta');
