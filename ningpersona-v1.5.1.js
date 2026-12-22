@@ -8,22 +8,33 @@
     try { WIN.__NNPS_CLEANUP__(); } catch (_) {}
   }
 
-  const VERSION = '1.5.0';
+  const VERSION = '1.5.1';
   const STORAGE_KEY = 'nnps_studio_store_v1';
   const HISTORY_KEY = 'nnps_studio_history_v1';
   const NINGWB_STORE_KEY = 'nnwb_manager_store_v2';
   const CUSTOM_FONT_STYLE_ID = 'nnps-custom-font-style';
   const CUSTOM_FONT_LINK_ID = 'nnps-custom-font-link';
   const CUSTOM_CSS_STYLE_ID = 'nnps-custom-css-style';
-  const FONT_DB_NAME = 'nnps_local_fonts_db';
-  const FONT_STORE_NAME = 'fonts';
-  const FONT_RECORD_KEY = 'active_font';
+  const SHARED_FONT_DB_NAME = 'ning_shared_fonts_db';
+  const SHARED_FONT_STORE_NAME = 'fonts';
+  const SHARED_FONT_ACTIVE_KEY = 'ning_shared_font_active_v1';
+  const SHARED_FONT_SYNC_EVENT = 'ning:shared-font-changed';
+  const LEGACY_FONT_DB_NAME = 'nnps_local_fonts_db';
   const DEFAULT_CHAR_BLACKLIST = ['酒馆助手', 'SillyTavern', 'Assistant', 'Seraphina'];
   const ALL_THEMES = ['glass-dark', 'glass-ice', 'glass-ios26', 'dark', 'light'];
   const GLASS_THEMES = ['glass-dark', 'glass-ice', 'glass-ios26'];
   const MAX_HISTORY = 35;
 
   const CHANGELOG = [
+    {
+      ver: 'v1.5.1',
+      items: [
+        '升级为「宁宁全家桶公共字体库（ning_shared_fonts_db）」：人设工坊、世界书管理、预设助手共享同一套本地字体书架，传一次全套插件通用',
+        '支持「📂 导入字体文件夹」（电脑端一键选整个目录）与「📁 批量选字体文件」（手机端多选兼容），自动按文件名+大小去重',
+        '新增「🔗 全家桶同步当前字体」开关：打开后在任意宁宁插件切换字体，其他插件实时同步；关闭后可各自独立选库内不同字体',
+        '按需内存管理：仅对当前正在使用的 1 个字体生成 ObjectURL，切换时自动回收旧内存，并支持单条删除与清空共享库'
+      ]
+    },
     {
       ver: 'v1.5.0',
       items: [
@@ -404,8 +415,10 @@ Protagonist_Position:
       fontPreset: 'default',
       customFontUrl: '',
       customFontName: '',
+      localFontId: '',
       localFontName: '',
       localFontSize: 0,
+      syncSharedFont: true,
       fontSize: 13,
       customCss: '',
       customCssSkins: [],
@@ -505,8 +518,10 @@ Protagonist_Position:
       if (!['default', 'serif', 'round', 'mono', 'custom', 'local'].includes(merged.fontPreset)) merged.fontPreset = 'default';
       merged.customFontUrl = typeof merged.customFontUrl === 'string' ? merged.customFontUrl.trim() : '';
       merged.customFontName = typeof merged.customFontName === 'string' ? merged.customFontName.trim() : '';
+      merged.localFontId = typeof merged.localFontId === 'string' ? merged.localFontId.trim() : '';
       merged.localFontName = typeof merged.localFontName === 'string' ? merged.localFontName.trim() : '';
       merged.localFontSize = Number.isFinite(Number(merged.localFontSize)) ? Math.max(0, Number(merged.localFontSize)) : 0;
+      merged.syncSharedFont = merged.syncSharedFont !== false;
       merged.fontSize = Number.isFinite(Number(merged.fontSize)) ? Math.max(12, Math.min(18, Number(merged.fontSize))) : 13;
       merged.customCss = typeof merged.customCss === 'string' ? merged.customCss : '';
       if (!Array.isArray(merged.customCssSkins)) merged.customCssSkins = [];
@@ -2201,7 +2216,10 @@ Protagonist_Position:
     auditBeforeTokens: 0,
     // v1.5.0 新增运行时状态
     localFontObjectUrl: '',
+    localFontLoadedId: '',
     localFontLoading: false,
+    sharedFonts: [],
+    sharedFontsLoaded: false,
     detectedChar: null,
     historyDiffOpen: false,
     historyDiffIdA: '',
@@ -3117,98 +3135,327 @@ ${placementDirective}`;
     return '🫧';
   }
 
-  function openFontDb() {
+  function openSharedFontDb() {
     return new Promise((resolve, reject) => {
       try {
         const idb = WIN.indexedDB || (typeof indexedDB !== 'undefined' ? indexedDB : null);
         if (!idb) return reject(new Error('当前环境不支持本地字体库'));
-        const req = idb.open(FONT_DB_NAME, 1);
+        const req = idb.open(SHARED_FONT_DB_NAME, 1);
         req.onupgradeneeded = () => {
           const db = req.result;
-          if (!db.objectStoreNames.contains(FONT_STORE_NAME)) {
-            db.createObjectStore(FONT_STORE_NAME);
+          if (!db.objectStoreNames.contains(SHARED_FONT_STORE_NAME)) {
+            db.createObjectStore(SHARED_FONT_STORE_NAME, { keyPath: 'id' });
           }
         };
         req.onsuccess = () => resolve(req.result);
-        req.onerror = () => reject(req.error || new Error('打开本地字体库失败'));
+        req.onerror = () => reject(req.error || new Error('打开公共字体库失败'));
       } catch (err) {
         reject(err);
       }
     });
   }
 
-  async function saveLocalFontFile(file) {
-    if (!file) return;
-    if (!/\.(ttf|otf|woff2?|ttc)$/i.test(file.name || '')) {
-      showToast('请选择 .ttf / .otf / .woff2 / .woff 格式的字体文件', 'error');
-      return;
-    }
+  function readSharedActiveFontMeta() {
     try {
-      const buf = await file.arrayBuffer();
-      const mime = file.type || 'font/ttf';
-      const db = await openFontDb();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(FONT_STORE_NAME, 'readwrite');
-        tx.objectStore(FONT_STORE_NAME).put(
-          { name: file.name, size: file.size || buf.byteLength, mime, buffer: buf },
-          FONT_RECORD_KEY
-        );
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error || new Error('写入本地字体失败'));
-      });
-      try { db.close(); } catch (_) {}
-      const UrlApi = WIN.URL || URL;
-      if (uiState.localFontObjectUrl) {
-        try { UrlApi.revokeObjectURL(uiState.localFontObjectUrl); } catch (_) {}
-      }
-      const BlobCtor = WIN.Blob || Blob;
-      uiState.localFontObjectUrl = UrlApi.createObjectURL(new BlobCtor([buf], { type: mime }));
-      store.fontPreset = 'local';
-      store.localFontName = file.name;
-      store.localFontSize = file.size || buf.byteLength;
-      saveStore();
-      applyCustomFontAndCss();
-      showToast(`已导入本地字体「${file.name}」`, 'success');
-      if (uiState.isOpen) renderModal();
-    } catch (err) {
-      showToast(`本地字体导入失败：${err.message || err}`, 'error');
+      const raw = WIN.localStorage.getItem(SHARED_FONT_ACTIVE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && parsed.id ? parsed : null;
+    } catch (_) {
+      return null;
     }
   }
 
-  async function loadLocalFontFromDb() {
-    if (uiState.localFontLoading || uiState.localFontObjectUrl) return;
+  function broadcastSharedFontChange(detail) {
+    try {
+      if (detail && detail.syncActive) {
+        if (detail.id) {
+          WIN.localStorage.setItem(SHARED_FONT_ACTIVE_KEY, JSON.stringify({
+            id: detail.id,
+            name: detail.name || '',
+            size: detail.size || 0,
+            updatedAt: Date.now()
+          }));
+        } else {
+          WIN.localStorage.removeItem(SHARED_FONT_ACTIVE_KEY);
+        }
+      }
+    } catch (_) {}
+    try {
+      WIN.dispatchEvent(new CustomEvent(SHARED_FONT_SYNC_EVENT, {
+        detail: Object.assign({ source: 'nnps' }, detail || {})
+      }));
+    } catch (_) {}
+  }
+
+  async function migrateLegacyFontIfNeeded(db) {
+    try {
+      const idb = WIN.indexedDB || (typeof indexedDB !== 'undefined' ? indexedDB : null);
+      if (!idb) return false;
+      const legacyRec = await new Promise((resolve) => {
+        const req = idb.open(LEGACY_FONT_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          if (!req.result.objectStoreNames.contains('fonts')) req.result.createObjectStore('fonts');
+        };
+        req.onsuccess = () => {
+          const ldb = req.result;
+          try {
+            if (!ldb.objectStoreNames.contains('fonts')) { ldb.close(); return resolve(null); }
+            const tx = ldb.transaction('fonts', 'readonly');
+            const g = tx.objectStore('fonts').get('active_font');
+            g.onsuccess = () => { const v = g.result || null; try { ldb.close(); } catch (_) {} resolve(v); };
+            g.onerror = () => { try { ldb.close(); } catch (_) {} resolve(null); };
+          } catch (_) { try { ldb.close(); } catch (_) {} resolve(null); }
+        };
+        req.onerror = () => resolve(null);
+      });
+      if (legacyRec && legacyRec.buffer && legacyRec.name) {
+        const id = 'sf_mig_' + Date.now();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readwrite');
+          tx.objectStore(SHARED_FONT_STORE_NAME).put({
+            id,
+            name: legacyRec.name,
+            displayName: String(legacyRec.name).replace(/\.(ttf|otf|woff2?|ttc)$/i, ''),
+            size: legacyRec.size || legacyRec.buffer.byteLength || 0,
+            mime: legacyRec.mime || 'font/ttf',
+            buffer: legacyRec.buffer,
+            addedAt: Date.now()
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        });
+        if (!store.localFontId) {
+          store.localFontId = id;
+          store.localFontName = legacyRec.name;
+          store.localFontSize = legacyRec.size || legacyRec.buffer.byteLength || 0;
+          saveStore();
+        }
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  async function refreshSharedFontList() {
+    try {
+      const db = await openSharedFontDb();
+      let all = await new Promise((resolve, reject) => {
+        const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readonly');
+        const req = tx.objectStore(SHARED_FONT_STORE_NAME).getAll();
+        req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+        req.onerror = () => reject(req.error);
+      });
+      if (!all.length) {
+        const migrated = await migrateLegacyFontIfNeeded(db);
+        if (migrated) {
+          all = await new Promise((resolve) => {
+            const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readonly');
+            const req = tx.objectStore(SHARED_FONT_STORE_NAME).getAll();
+            req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+            req.onerror = () => resolve([]);
+          });
+        }
+      }
+      try { db.close(); } catch (_) {}
+      uiState.sharedFonts = all
+        .map(r => ({
+          id: r.id,
+          name: r.name || '未命名字体',
+          displayName: r.displayName || String(r.name || '未命名字体').replace(/\.(ttf|otf|woff2?|ttc)$/i, ''),
+          size: Number(r.size || 0),
+          mime: r.mime || 'font/ttf',
+          addedAt: Number(r.addedAt || 0)
+        }))
+        .sort((a, b) => b.addedAt - a.addedAt || a.displayName.localeCompare(b.displayName, 'zh-CN'));
+      uiState.sharedFontsLoaded = true;
+      return uiState.sharedFonts;
+    } catch (_) {
+      uiState.sharedFontsLoaded = true;
+      return uiState.sharedFonts;
+    }
+  }
+
+  async function importLocalFontFiles(fileList) {
+    const rawFiles = Array.from(fileList || []);
+    const valid = rawFiles.filter(f => f && /\.(ttf|otf|woff2?|ttc)$/i.test(f.name || ''));
+    if (!valid.length) {
+      showToast('未找到可用的字体文件（支持 .ttf / .otf / .woff2 / .woff / .ttc）', 'error');
+      return;
+    }
+    try {
+      const existing = await refreshSharedFontList();
+      const existKey = new Set(existing.map(x => `${String(x.name).toLowerCase()}::${x.size}`));
+      const toAdd = [];
+      let skipped = 0;
+      for (const f of valid) {
+        const key = `${String(f.name).toLowerCase()}::${f.size}`;
+        if (existKey.has(key)) { skipped++; continue; }
+        existKey.add(key);
+        const buf = await f.arrayBuffer();
+        toAdd.push({
+          id: 'sf_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7),
+          name: f.name,
+          displayName: String(f.name).replace(/\.(ttf|otf|woff2?|ttc)$/i, ''),
+          size: f.size || buf.byteLength,
+          mime: f.type || 'font/ttf',
+          buffer: buf,
+          addedAt: Date.now()
+        });
+      }
+      if (toAdd.length) {
+        const db = await openSharedFontDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readwrite');
+          const os = tx.objectStore(SHARED_FONT_STORE_NAME);
+          for (const rec of toAdd) os.put(rec);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error || new Error('写入公共字体库失败'));
+        });
+        try { db.close(); } catch (_) {}
+      }
+      await refreshSharedFontList();
+      if (toAdd.length) {
+        await selectSharedFontById(toAdd[0].id, { silent: true });
+        showToast(`已导入 ${toAdd.length} 个字体到全家桶公共库${skipped ? `（跳过 ${skipped} 个重复）` : ''}`, 'success');
+      } else {
+        showToast(`所选 ${skipped} 个字体均已在公共库中，已自动跳过`);
+        broadcastSharedFontChange({ listUpdated: true });
+        if (uiState.isOpen) renderModal();
+      }
+    } catch (err) {
+      showToast(`导入公共字体失败：${err.message || err}`, 'error');
+    }
+  }
+
+  async function loadSharedFontById(fontId) {
+    if (!fontId) return false;
+    if (uiState.localFontLoading) return false;
+    if (uiState.localFontObjectUrl && uiState.localFontLoadedId === fontId) return true;
     uiState.localFontLoading = true;
     try {
-      const db = await openFontDb();
+      const db = await openSharedFontDb();
       const rec = await new Promise((resolve, reject) => {
-        const tx = db.transaction(FONT_STORE_NAME, 'readonly');
-        const req = tx.objectStore(FONT_STORE_NAME).get(FONT_RECORD_KEY);
+        const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readonly');
+        const req = tx.objectStore(SHARED_FONT_STORE_NAME).get(fontId);
         req.onsuccess = () => resolve(req.result || null);
         req.onerror = () => reject(req.error);
       });
       try { db.close(); } catch (_) {}
       if (rec && rec.buffer) {
-        const BlobCtor = WIN.Blob || Blob;
         const UrlApi = WIN.URL || URL;
-        uiState.localFontObjectUrl = UrlApi.createObjectURL(new BlobCtor([rec.buffer], { type: rec.mime || 'font/ttf' }));
-        if (rec.name && !store.localFontName) {
-          store.localFontName = rec.name;
-          store.localFontSize = rec.size || rec.buffer.byteLength || 0;
+        const BlobCtor = WIN.Blob || Blob;
+        if (uiState.localFontObjectUrl) {
+          try { UrlApi.revokeObjectURL(uiState.localFontObjectUrl); } catch (_) {}
         }
+        uiState.localFontObjectUrl = UrlApi.createObjectURL(new BlobCtor([rec.buffer], { type: rec.mime || 'font/ttf' }));
+        uiState.localFontLoadedId = rec.id;
+        store.localFontId = rec.id;
+        store.localFontName = rec.name || rec.displayName || '';
+        store.localFontSize = rec.size || rec.buffer.byteLength || 0;
         applyCustomFontAndCss();
+        return true;
       }
+      return false;
     } catch (_) {
+      return false;
     } finally {
       uiState.localFontLoading = false;
     }
   }
 
-  async function clearLocalFontFile() {
+  async function selectSharedFontById(fontId, opts = {}) {
+    if (!fontId) return;
+    store.fontPreset = 'local';
+    store.localFontId = fontId;
+    const ok = await loadSharedFontById(fontId);
+    if (!ok) {
+      if (!opts.silent) showToast('未能读取该字体，可能已在其他插件中删除', 'error');
+      await refreshSharedFontList();
+      if (uiState.isOpen) renderModal();
+      return;
+    }
+    saveStore();
+    broadcastSharedFontChange({
+      listUpdated: true,
+      syncActive: Boolean(store.syncSharedFont),
+      id: store.localFontId,
+      name: store.localFontName,
+      size: store.localFontSize
+    });
+    if (!opts.silent) {
+      showToast(`已切换字体「${String(store.localFontName).replace(/\.(ttf|otf|woff2?|ttc)$/i, '')}」${store.syncSharedFont ? '（已同步全家桶）' : ''}`, 'success');
+    }
+    if (uiState.isOpen) renderModal();
+  }
+
+  async function loadLocalFontFromDb() {
+    if (!uiState.sharedFontsLoaded) await refreshSharedFontList();
+    let targetId = store.localFontId;
+    if (store.syncSharedFont) {
+      const sharedActive = readSharedActiveFontMeta();
+      if (sharedActive && sharedActive.id && uiState.sharedFonts.some(x => x.id === sharedActive.id)) {
+        targetId = sharedActive.id;
+      }
+    }
+    if (!targetId || !uiState.sharedFonts.some(x => x.id === targetId)) {
+      targetId = uiState.sharedFonts[0] ? uiState.sharedFonts[0].id : '';
+    }
+    if (targetId) await loadSharedFontById(targetId);
+  }
+
+  async function deleteSharedFontById(fontId) {
+    if (!fontId) return;
     try {
-      const db = await openFontDb();
+      const db = await openSharedFontDb();
       await new Promise((resolve, reject) => {
-        const tx = db.transaction(FONT_STORE_NAME, 'readwrite');
-        tx.objectStore(FONT_STORE_NAME).delete(FONT_RECORD_KEY);
+        const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readwrite');
+        tx.objectStore(SHARED_FONT_STORE_NAME).delete(fontId);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      try { db.close(); } catch (_) {}
+    } catch (_) {}
+    const wasActive = store.localFontId === fontId || uiState.localFontLoadedId === fontId;
+    if (wasActive) {
+      const UrlApi = WIN.URL || URL;
+      if (uiState.localFontObjectUrl) {
+        try { UrlApi.revokeObjectURL(uiState.localFontObjectUrl); } catch (_) {}
+      }
+      uiState.localFontObjectUrl = '';
+      uiState.localFontLoadedId = '';
+      store.localFontId = '';
+      store.localFontName = '';
+      store.localFontSize = 0;
+    }
+    await refreshSharedFontList();
+    if (wasActive) {
+      if (uiState.sharedFonts.length && store.fontPreset === 'local') {
+        await loadSharedFontById(uiState.sharedFonts[0].id);
+      } else if (store.fontPreset === 'local') {
+        store.fontPreset = 'default';
+      }
+      saveStore();
+      applyCustomFontAndCss();
+    }
+    broadcastSharedFontChange({
+      listUpdated: true,
+      syncActive: wasActive && Boolean(store.syncSharedFont),
+      id: store.localFontId || '',
+      name: store.localFontName || '',
+      size: store.localFontSize || 0
+    });
+    showToast('已从公共字体库删除该字体');
+    if (uiState.isOpen) renderModal();
+  }
+
+  async function clearAllSharedFonts() {
+    if (!WIN.confirm('确定清空「宁宁全家桶公共字体库」吗？清空后其他宁宁插件也需重新导入字体。')) return;
+    try {
+      const db = await openSharedFontDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(SHARED_FONT_STORE_NAME, 'readwrite');
+        tx.objectStore(SHARED_FONT_STORE_NAME).clear();
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
@@ -3217,14 +3464,18 @@ ${placementDirective}`;
     const UrlApi = WIN.URL || URL;
     if (uiState.localFontObjectUrl) {
       try { UrlApi.revokeObjectURL(uiState.localFontObjectUrl); } catch (_) {}
-      uiState.localFontObjectUrl = '';
     }
+    uiState.localFontObjectUrl = '';
+    uiState.localFontLoadedId = '';
+    uiState.sharedFonts = [];
+    store.localFontId = '';
     store.localFontName = '';
     store.localFontSize = 0;
     if (store.fontPreset === 'local') store.fontPreset = 'default';
     saveStore();
     applyCustomFontAndCss();
-    showToast('已清除本地导入字体');
+    broadcastSharedFontChange({ listUpdated: true, syncActive: true, id: '' });
+    showToast('已清空公共字体库');
     if (uiState.isOpen) renderModal();
   }
 
@@ -3267,7 +3518,7 @@ ${placementDirective}`;
       }
     } else if (preset === 'local') {
       if (linkEl) linkEl.remove();
-      if (uiState.localFontObjectUrl) {
+      if (uiState.localFontObjectUrl && (!store.localFontId || uiState.localFontLoadedId === store.localFontId)) {
         fontFaceCss = `@font-face { font-family: "NNPS_LocalFont"; src: url("${uiState.localFontObjectUrl}"); font-display: swap; }`;
         fontStack = `"NNPS_LocalFont", -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
       } else {
@@ -3489,6 +3740,9 @@ ${placementDirective}`;
     refreshRealUserAvatars().then(() => { if (uiState.isOpen) renderModal(); });
     if (store.autoDetectChar) {
       detectCurrentCharacterContext(true).then(() => { if (uiState.isOpen) renderModal(); });
+    }
+    if (!uiState.sharedFontsLoaded || store.fontPreset === 'local') {
+      refreshSharedFontList().then(() => { if (uiState.isOpen && uiState.activeTab === 'settings') renderModal(); });
     }
     if (WIN.__NNPS_INCOMING_REF__) {
       const incoming = WIN.__NNPS_INCOMING_REF__;
@@ -4923,7 +5177,7 @@ ${content}` : content;
             ['round', '🫧 柔和圆体'],
             ['mono', '⌨️ 等宽对齐'],
             ['custom', '🌐 URL 导入'],
-            ['local', '📁 本地字体文件']
+            ['local', '📂 公共字体库']
           ].map(([v, lbl]) => `<button class="nnps-pill ${(store.fontPreset || 'default') === v ? 'active' : ''}" data-fontpreset="${v}">${lbl}</button>`).join('')}
         </div>
         ${store.fontPreset === 'custom' ? `
@@ -4936,15 +5190,35 @@ ${content}` : content;
           </div>
         ` : ''}
         ${store.fontPreset === 'local' ? `
-          <div style="display:flex;flex-direction:column;gap:6px;margin-top:2px;">
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:2px;padding:9px;border-radius:12px;background:var(--nnps-surface-2);border:1px solid var(--nnps-border);">
             <div class="nnps-row" style="gap:6px;">
-              <button type="button" class="nnps-btn sm primary" id="nnps-pick-local-font">📁 选择 .ttf / .otf / .woff2 字体</button>
-              ${store.localFontName ? `<button type="button" class="nnps-btn sm danger" id="nnps-clear-local-font">🗑️ 清除字体</button>` : ''}
-              <input type="file" id="nnps-local-font-file" accept=".ttf,.otf,.woff2,.woff,.ttc,font/ttf,font/otf,font/woff2,font/woff" style="display:none;" />
+              <button type="button" class="nnps-btn sm primary" id="nnps-pick-local-font-dir" title="电脑端直接选整个字体文件夹">📂 导入字体文件夹</button>
+              <button type="button" class="nnps-btn sm primary" id="nnps-pick-local-font" title="手机/电脑均可一次多选多个字体文件">📁 批量选字体</button>
+              <button type="button" class="nnps-btn sm" id="nnps-refresh-shared-fonts" title="同步其他宁宁插件刚导入的字体">🔄 刷新</button>
+              ${uiState.sharedFonts.length ? `<button type="button" class="nnps-btn sm danger" id="nnps-clear-local-font">🗑️ 清空</button>` : ''}
+              <input type="file" id="nnps-local-font-dir" webkitdirectory directory multiple style="display:none;" />
+              <input type="file" id="nnps-local-font-file" accept=".ttf,.otf,.woff2,.woff,.ttc,font/ttf,font/otf,font/woff2,font/woff" multiple style="display:none;" />
             </div>
-            ${store.localFontName ? `
-              <div class="nnps-muted" style="font-size:11.5px;">已导入本地字体：<b>${escHtml(store.localFontName)}</b>${store.localFontSize ? `（约 ${(store.localFontSize / 1024).toFixed(0)} KB，已存入独立 IndexedDB）` : ''}</div>
-            ` : `<div class="nnps-muted" style="font-size:11.5px;">直接从设备选择字体文件，独立存进 IndexedDB 不占缓存额度，刷新自动生效。</div>`}
+            <label class="nnps-row" style="cursor:pointer;font-size:12px;">
+              <input type="checkbox" id="nnps-chk-sync-shared-font" ${store.syncSharedFont !== false ? 'checked' : ''} />
+              <span>🔗 全家桶同步此字体（人设工坊 / 世界书 / 预设助手联动切换）</span>
+            </label>
+            ${uiState.sharedFonts.length ? `
+              <div style="display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow-y:auto;">
+                ${uiState.sharedFonts.map(f => {
+                  const isAct = store.localFontId === f.id;
+                  const kb = f.size ? (f.size >= 1024 * 1024 ? (f.size / 1024 / 1024).toFixed(1) + 'MB' : Math.round(f.size / 1024) + 'KB') : '';
+                  return `
+                    <div class="nnps-row" style="gap:3px;padding:2px 7px;border-radius:999px;border:1px solid ${isAct ? 'var(--nnps-accent)' : 'var(--nnps-border)'};background:${isAct ? 'var(--nnps-accent-bg)' : 'var(--nnps-surface)'};">
+                      <button type="button" class="nnps-btn sm" data-picksharedfont="${escHtml(f.id)}" style="border:none;background:transparent;padding:1px 4px;font-weight:${isAct ? '700' : '500'};color:${isAct ? 'var(--nnps-accent)' : 'inherit'};">
+                        ${isAct ? '✓ ' : ''}${escHtml(f.displayName)}${kb ? ` <span class="nnps-muted" style="font-size:10.5px;">(${kb})</span>` : ''}
+                      </button>
+                      <button type="button" class="nnps-btn sm" data-delsharedfont="${escHtml(f.id)}" style="border:none;background:transparent;padding:1px 3px;color:var(--nnps-danger);" title="从公共字体库删除">✕</button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            ` : `<div class="nnps-muted" style="font-size:11.5px;">公共字体库暂空（与世界书管理、预设助手共享 <code>ning_shared_fonts_db</code>，导入一次全部插件通用）。</div>`}
           </div>
         ` : ''}
         <div>
@@ -7595,18 +7869,58 @@ ${content}` : content;
     };
 
     modal.querySelectorAll('[data-fontpreset]').forEach(btn => {
-      btn.onclick = () => { store.fontPreset = btn.getAttribute('data-fontpreset'); saveStore(); applyCustomFontAndCss(); renderModal(); };
+      btn.onclick = async () => {
+        store.fontPreset = btn.getAttribute('data-fontpreset');
+        saveStore();
+        if (store.fontPreset === 'local') {
+          await refreshSharedFontList();
+          await loadLocalFontFromDb();
+        }
+        applyCustomFontAndCss();
+        renderModal();
+      };
     });
+    const pickLocalDir = modal.querySelector('#nnps-pick-local-font-dir');
+    const localDirInput = modal.querySelector('#nnps-local-font-dir');
+    if (pickLocalDir && localDirInput) pickLocalDir.onclick = () => localDirInput.click();
+    if (localDirInput) localDirInput.onchange = (e) => {
+      if (e.target.files && e.target.files.length) importLocalFontFiles(e.target.files);
+      e.target.value = '';
+    };
     const pickLocalFont = modal.querySelector('#nnps-pick-local-font');
     const localFontFile = modal.querySelector('#nnps-local-font-file');
     if (pickLocalFont && localFontFile) pickLocalFont.onclick = () => localFontFile.click();
     if (localFontFile) localFontFile.onchange = (e) => {
-      const f = e.target.files && e.target.files[0];
-      if (f) saveLocalFontFile(f);
+      if (e.target.files && e.target.files.length) importLocalFontFiles(e.target.files);
       e.target.value = '';
     };
+    const refreshFontsBtn = modal.querySelector('#nnps-refresh-shared-fonts');
+    if (refreshFontsBtn) refreshFontsBtn.onclick = async () => {
+      await refreshSharedFontList();
+      showToast(`已刷新公共字体库（共 ${uiState.sharedFonts.length} 个字体）`, 'success');
+      renderModal();
+    };
+    const chkSyncFont = modal.querySelector('#nnps-chk-sync-shared-font');
+    if (chkSyncFont) chkSyncFont.onchange = () => {
+      store.syncSharedFont = chkSyncFont.checked;
+      saveStore();
+      if (store.syncSharedFont && store.fontPreset === 'local' && store.localFontId) {
+        broadcastSharedFontChange({
+          syncActive: true,
+          id: store.localFontId,
+          name: store.localFontName,
+          size: store.localFontSize
+        });
+      }
+    };
+    modal.querySelectorAll('[data-picksharedfont]').forEach(btn => {
+      btn.onclick = () => selectSharedFontById(btn.getAttribute('data-picksharedfont'));
+    });
+    modal.querySelectorAll('[data-delsharedfont]').forEach(btn => {
+      btn.onclick = () => deleteSharedFontById(btn.getAttribute('data-delsharedfont'));
+    });
     const clearLocalFont = modal.querySelector('#nnps-clear-local-font');
-    if (clearLocalFont) clearLocalFont.onclick = () => clearLocalFontFile();
+    if (clearLocalFont) clearLocalFont.onclick = () => clearAllSharedFonts();
     const fontUrlIn = modal.querySelector('#nnps-custom-font-url');
     if (fontUrlIn) fontUrlIn.oninput = () => { store.customFontUrl = fontUrlIn.value; };
     const fontNameIn = modal.querySelector('#nnps-custom-font-name');
@@ -7917,6 +8231,27 @@ ${content}` : content;
     if (ev && ev.detail) receiveExternalRef(ev.detail);
   };
   WIN.addEventListener('nnps:receive-ref', onReceiveExternalRefEvent);
+
+  const handleSharedFontSync = async (detail) => {
+    if (detail && detail.source === 'nnps') return;
+    await refreshSharedFontList();
+    if (store.syncSharedFont) {
+      const meta = (detail && detail.syncActive) ? detail : readSharedActiveFontMeta();
+      if (meta && meta.id && uiState.sharedFonts.some(x => x.id === meta.id)) {
+        store.fontPreset = 'local';
+        store.localFontId = meta.id;
+        saveStore();
+        await loadSharedFontById(meta.id);
+      }
+    }
+    if (uiState.isOpen && uiState.activeTab === 'settings') renderModal();
+  };
+  const onSharedFontCustomEvent = (ev) => { handleSharedFontSync(ev && ev.detail ? ev.detail : {}); };
+  const onSharedFontStorageEvent = (ev) => {
+    if (ev && ev.key === SHARED_FONT_ACTIVE_KEY) handleSharedFontSync({ syncActive: true });
+  };
+  WIN.addEventListener(SHARED_FONT_SYNC_EVENT, onSharedFontCustomEvent);
+  WIN.addEventListener('storage', onSharedFontStorageEvent);
   WIN.__NNPS_OPEN__ = () => openModal();
   WIN.__NNPS_BRIDGE__ = {
     version: VERSION,
@@ -7930,6 +8265,8 @@ ${content}` : content;
     clearInterval(extTimer);
     clearTimeout(fabIdleTimer);
     WIN.removeEventListener('nnps:receive-ref', onReceiveExternalRefEvent);
+    WIN.removeEventListener(SHARED_FONT_SYNC_EVENT, onSharedFontCustomEvent);
+    WIN.removeEventListener('storage', onSharedFontStorageEvent);
     stopCurrentGeneration();
     if (uiState.localFontObjectUrl) {
       try { (WIN.URL || URL).revokeObjectURL(uiState.localFontObjectUrl); } catch (_) {}
